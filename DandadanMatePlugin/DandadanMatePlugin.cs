@@ -215,6 +215,7 @@ namespace DandadanMatePlugin
         private Dictionary<string, float> cfgPerSitSpine = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitLLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitRLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, bool> cfgPerSitClip = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private bool cfgClipBehindTaskbar = true;
         private HashSet<string> cfgExcludedAnims = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private HashSet<string> cfgExcludedAnimsMale = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -538,6 +539,12 @@ namespace DandadanMatePlugin
                                 string pk = k.Substring("SitRLeg_".Length).Trim();
                                 if (!string.IsNullOrEmpty(pk)) cfgPerSitRLeg[pk] = rlVal;
                             }
+                            else if (k.StartsWith("SitClip_", StringComparison.OrdinalIgnoreCase) &&
+                                bool.TryParse(v, out bool scVal))
+                            {
+                                string pk = k.Substring("SitClip_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitClip[pk] = scVal;
+                            }
                             break;
                     }
                 }
@@ -628,6 +635,8 @@ namespace DandadanMatePlugin
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitLLeg_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitRLeg.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitRLeg_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgPerSitClip.OrderBy(x => x.Key))
+                    lines.Add($"SitClip_{kv.Key}={kv.Value}");
                 if (cfgHasSavedWinPos)
                 {
                     lines.Add($"SavedWinX={cfgSavedWinX}");
@@ -1901,6 +1910,15 @@ namespace DandadanMatePlugin
                 dict[$"{res}__{sitClipKey}"] = val;
         }
 
+        private bool GetSavedSitClip(string sitClipKey)
+        {
+            if (string.IsNullOrEmpty(sitClipKey)) return false;
+            if (cfgPerSitClip.TryGetValue(sitClipKey, out bool v)) return v;
+            // Default ON only for lying-flat poses (e.g. PET_SIT_06 / LAY); OFF for dangling-leg poses so legs render over taskbar!
+            string up = sitClipKey.ToUpperInvariant();
+            return up.Contains("SIT_06") || up.Contains("LAY");
+        }
+
         private void ApplySitYOffsetDirect(float val)
         {
             var sitSlider = GetSitYOffsetSlider();
@@ -2924,7 +2942,7 @@ namespace DandadanMatePlugin
             if (flatOpacityEffect != null)
             {
                 bool isSittingNow = !string.IsNullOrEmpty(activeSitClipKey);
-                flatOpacityEffect.ClipBottomPx = (cfgClipBehindTaskbar && isSittingNow) ? GetCurrentMonitorTaskbarPixels() : 0f;
+                flatOpacityEffect.ClipBottomPx = (isSittingNow && GetSavedSitClip(activeSitClipKey)) ? GetCurrentMonitorTaskbarPixels() : 0f;
             }
 
             // Per-pose sitting bone tilt adjustments (Spine, LeftUpperLeg, RightUpperLeg)
@@ -3223,8 +3241,14 @@ namespace DandadanMatePlugin
                         if (DrawSlider("Sit R-Leg", ref rlV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitRLeg, activeSitClipKey, rlV); SaveConfig(); }
                     }
                 }
-                bool newClipTb = GUILayout.Toggle(cfgClipBehindTaskbar, " Clip Sitting Model Behind Taskbar");
-                if (newClipTb != cfgClipBehindTaskbar) { cfgClipBehindTaskbar = newClipTb; SaveConfig(); }
+                bool clipPose = GetSavedSitClip(activeSitClipKey);
+                string clipLbl = string.IsNullOrEmpty(activeSitClipKey) ? " Clip Sitting Model Behind Taskbar" : $" Clip Behind Taskbar ({activeSitClipKey})";
+                bool newClipTb = GUILayout.Toggle(clipPose, clipLbl);
+                if (newClipTb != clipPose && !string.IsNullOrEmpty(activeSitClipKey))
+                {
+                    cfgPerSitClip[activeSitClipKey] = newClipTb;
+                    SaveConfig();
+                }
 
                 bool newSnap = GUILayout.Toggle(cfgSnapToTaskbarTop, " Snap Standing to Taskbar Top (outside sitting)");
                 if (newSnap != cfgSnapToTaskbarTop) { cfgSnapToTaskbarTop = newSnap; SaveConfig(); }
