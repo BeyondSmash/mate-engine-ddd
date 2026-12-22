@@ -147,8 +147,10 @@ namespace DandadanMatePlugin
         private float cfgBlinkMaxHold = 0.065f; // ~65ms crisp anime blink hold (4 frames @ 60fps)
         private float occluderScanTimer = 0f;
         private readonly List<Renderer> cachedOccluderRenderers = new List<Renderer>();
-        private bool manualSitYApplied = false;
-        private float manualSitBaseY = float.NaN;
+        private readonly Dictionary<int, float> occluderBaseZ = new Dictionary<int, float>();
+        private readonly Dictionary<int, float> occluderLastWrittenZ = new Dictionary<int, float>();
+        private Dictionary<string, float> cfgPerSitDepthZ = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private bool cfgEnable3DTaskbarDepth = true;
         private int currentMonitorIndex = 0;
 
         // Settings
@@ -467,6 +469,7 @@ namespace DandadanMatePlugin
                             break;
                         case "SnapToTaskbarTop": bool.TryParse(v, out cfgSnapToTaskbarTop); break;
                         case "ClipBehindTaskbar": bool.TryParse(v, out cfgClipBehindTaskbar); break;
+                        case "Enable3DTaskbarDepth": bool.TryParse(v, out cfgEnable3DTaskbarDepth); break;
                         case "StandYOffset": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgStandYOffset); break;
                         case "FootPitch": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgFootPitch); break;
                         case "EnableRimLight": bool.TryParse(v, out cfgEnableRimLight); break;
@@ -559,6 +562,12 @@ namespace DandadanMatePlugin
                                 string pk = k.Substring("SitClip_".Length).Trim();
                                 if (!string.IsNullOrEmpty(pk)) cfgPerSitClip[pk] = scVal;
                             }
+                            else if (k.StartsWith("SitDepthZ_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float dzVal))
+                            {
+                                string pk = k.Substring("SitDepthZ_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitDepthZ[pk] = dzVal;
+                            }
                             else if (k.StartsWith("HeadMaxRot_", StringComparison.OrdinalIgnoreCase) &&
                                 float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float hmVal))
                             {
@@ -629,6 +638,7 @@ namespace DandadanMatePlugin
                     $"SitYOffset={cfgSitYOffset.ToString(CultureInfo.InvariantCulture)}",
                     $"SnapToTaskbarTop={cfgSnapToTaskbarTop}",
                     $"ClipBehindTaskbar={cfgClipBehindTaskbar}",
+                    $"Enable3DTaskbarDepth={cfgEnable3DTaskbarDepth}",
                     $"StandYOffset={cfgStandYOffset.ToString(CultureInfo.InvariantCulture)}",
                     $"FootPitch={cfgFootPitch.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableRimLight={cfgEnableRimLight}",
@@ -676,6 +686,8 @@ namespace DandadanMatePlugin
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitRLeg_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitClip.OrderBy(x => x.Key))
                     lines.Add($"SitClip_{kv.Key}={kv.Value}");
+                foreach (var kv in cfgPerSitDepthZ.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.0005f) lines.Add($"SitDepthZ_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelHeadMaxRot.OrderBy(x => x.Key))
                     lines.Add($"HeadMaxRot_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelSpineMaxRot.OrderBy(x => x.Key))
@@ -2941,6 +2953,7 @@ namespace DandadanMatePlugin
                     sliderTextBufs.Remove("Sit Spine");
                     sliderTextBufs.Remove("Sit L-Leg");
                     sliderTextBufs.Remove("Sit R-Leg");
+                    sliderTextBufs.Remove("Taskbar Depth Z");
                 }
             }
             else if (!string.IsNullOrEmpty(activeSitClipKey))
@@ -3046,8 +3059,9 @@ namespace DandadanMatePlugin
                 flatOpacityEffect.ClipBottomPx = clipThisPose ? GetCurrentMonitorTaskbarPixels() : 0f;
             }
 
-            // Disable MateEngineX's invisible 3D taskbar/window Occluder quads when NOT clipping behind taskbar,
-            // so hands, fingers, knees, and feet render 100% cleanly over the taskbar without depth-mask holes!
+            // Enable/disable & Z-shift MateEngineX's invisible 3D taskbar/window Occluder quads.
+            // Positive Depth Z moves the 3D slice plane backward (away from camera), keeping hands/legs in front
+            // of the taskbar while tucking back-skirts/hips cleanly behind the taskbar!
             occluderScanTimer -= Time.deltaTime;
             if (occluderScanTimer <= 0f)
             {
@@ -3067,12 +3081,33 @@ namespace DandadanMatePlugin
             }
             if (cachedOccluderRenderers.Count > 0)
             {
-                bool allowOccluders = !isSittingNow || clipThisPose;
+                bool allowOccluders = !isSittingNow || clipThisPose || cfgEnable3DTaskbarDepth;
+                float depthZ = (isSittingNow && !clipThisPose && cfgEnable3DTaskbarDepth)
+                    ? GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey)
+                    : 0f;
+                float camDirZ = (Camera.main != null && Camera.main.transform.forward.z < 0f) ? -1f : 1f;
                 for (int i = 0; i < cachedOccluderRenderers.Count; i++)
                 {
                     var r = cachedOccluderRenderers[i];
-                    if (r != null && r.enabled != allowOccluders)
+                    if (r == null) continue;
+                    if (r.enabled != allowOccluders)
                         r.enabled = allowOccluders;
+                    if (allowOccluders && isSittingNow && !clipThisPose)
+                    {
+                        Transform tr = r.transform;
+                        int id = tr.GetInstanceID();
+                        Vector3 p = tr.position;
+                        if (!occluderLastWrittenZ.TryGetValue(id, out float lastW) || Mathf.Abs(p.z - lastW) > 0.0005f)
+                            occluderBaseZ[id] = p.z;
+                        float baseZ = occluderBaseZ.TryGetValue(id, out float bz) ? bz : p.z;
+                        float newZ = baseZ + depthZ * camDirZ;
+                        if (Mathf.Abs(p.z - newZ) > 0.0001f)
+                        {
+                            p.z = newZ;
+                            tr.position = p;
+                        }
+                        occluderLastWrittenZ[id] = newZ;
+                    }
                 }
             }
 
@@ -3451,12 +3486,26 @@ namespace DandadanMatePlugin
                     }
                 }
                 bool clipPose = GetSavedSitClip(activeSitClipKey);
-                string clipLbl = string.IsNullOrEmpty(activeSitClipKey) ? " Clip Sitting Model Behind Taskbar" : $" Clip Behind Taskbar ({activeSitClipKey})";
+                string clipLbl = string.IsNullOrEmpty(activeSitClipKey) ? " Clip Sitting Model Behind Taskbar" : $" Full 2D Clip Behind Taskbar ({activeSitClipKey})";
                 bool newClipTb = GUILayout.Toggle(clipPose, clipLbl);
                 if (newClipTb != clipPose && !string.IsNullOrEmpty(activeSitClipKey))
                 {
                     cfgPerSitClip[activeSitClipKey] = newClipTb;
                     SaveConfig();
+                }
+                if (!clipPose)
+                {
+                    bool new3d = GUILayout.Toggle(cfgEnable3DTaskbarDepth, " 3D Taskbar Depth Slice (hide back skirt behind taskbar)");
+                    if (new3d != cfgEnable3DTaskbarDepth) { cfgEnable3DTaskbarDepth = new3d; SaveConfig(); }
+                    if (cfgEnable3DTaskbarDepth && !string.IsNullOrEmpty(activeSitClipKey))
+                    {
+                        float dzV = GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey);
+                        if (DrawSlider("Taskbar Depth Z", ref dzV, -0.35f, 0.35f, 0f))
+                        {
+                            SetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey, dzV);
+                            SaveConfig();
+                        }
+                    }
                 }
 
                 bool newSnap = GUILayout.Toggle(cfgSnapToTaskbarTop, " Snap Standing to Taskbar Top (outside sitting)");
