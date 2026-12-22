@@ -1683,6 +1683,10 @@ namespace DandadanMatePlugin
         {
             if (clip == null) return;
             StopMainCustomAnim(false);
+            // Recreate HumanPoseHandler cleanly in case a prior PlayableGraph.Destroy() invalidated the native stream
+            mainCompassRunner.ResetCache();
+            var anim = GetCurrentAvatarAnimator();
+            if (anim != null) anim.enabled = true;
             mainCompassRunner.Play(clip, loop);
             cfgLastAnimName = clip.Name;
             cfgLastAnimIsCompass = true;
@@ -1722,11 +1726,13 @@ namespace DandadanMatePlugin
 
         private void StopMainCustomAnim(bool clearSavedAnim = true)
         {
-            if (mainGraphActive && mainGraph.IsValid()) mainGraph.Destroy();
+            bool destroyedGraph = false;
+            if (mainGraphActive && mainGraph.IsValid()) { mainGraph.Destroy(); destroyedGraph = true; }
             mainGraphActive = false;
             mainClipRemaining = 0f;
             manualAnimClipName = "";
             mainCompassRunner.Stop();
+            if (destroyedGraph) mainCompassRunner.ResetCache();
             tandemCompassRunner.Stop();
             if (clearSavedAnim && !string.IsNullOrEmpty(cfgLastAnimName))
             {
