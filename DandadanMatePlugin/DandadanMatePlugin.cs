@@ -3946,9 +3946,16 @@ namespace DandadanMatePlugin
                     }
                     GUILayout.EndScrollView();
 
-                    // Quick live Sit Y-Off calibration right under the grid (only active while truly sitting on taskbar/window!)
+                    // Quick live Sit Y-Off calibration right under the grid (active whenever sitting on taskbar OR a window!)
                     var whCheck = FindFirstObjectByType<AvatarWindowHandler>();
                     bool isRealTaskbarSit = whCheck != null && GetField(whCheck, "wasSitting") is bool wsNow && wsNow;
+                    if (!isRealTaskbarSit)
+                    {
+                        var animChk = GetCurrentAvatarAnimator();
+                        var tbChk = FindFirstObjectByType<AvatarTaskbarController>();
+                        if (animChk != null && tbChk != null && GetField(tbChk, "IsSitting") is int isSitHash && animChk.GetBool(isSitHash))
+                            isRealTaskbarSit = true;
+                    }
                     bool hasSitPoseA = !string.IsNullOrEmpty(activeSitClipKey);
                     GUILayout.Label(!isRealTaskbarSit
                         ? "<color=#FCD34D>Drag avatar onto taskbar first to calibrate real Sit Y-Off</color>"
