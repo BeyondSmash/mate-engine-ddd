@@ -262,6 +262,7 @@ namespace DandadanMatePlugin
         private ColorGrading customColorGrading;
         private Texture2D opaqueBgTex;
         private Texture2D headerBgTex;
+        private Texture2D borderStrokeTex;
         private Texture2D speechBubbleTex;
         private Texture2D glassesMatCapTex;
         private Dictionary<string, string> sliderTextBufs = new Dictionary<string, string>();
@@ -2837,14 +2838,21 @@ namespace DandadanMatePlugin
                 headerBgTex.SetPixel(0, 0, new Color(0.06f, 0.09f, 0.14f, 1.0f));
                 headerBgTex.Apply();
             }
+            if (borderStrokeTex == null)
+            {
+                borderStrokeTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                borderStrokeTex.SetPixel(0, 0, new Color(0.95f, 0.97f, 1.0f, 0.92f));
+                borderStrokeTex.Apply();
+            }
 
             DrawSpeechBubble();
 
             if (!showWindow) return;
             windowRect.width = 500f;
             windowRect.height = Mathf.Min(680f, Mathf.Max(340f, Screen.height - 20f));
-            windowRect.x = Mathf.Clamp(windowRect.x, 0f, Mathf.Max(0f, Screen.width - windowRect.width));
-            windowRect.y = Mathf.Clamp(windowRect.y, 0f, Mathf.Max(0f, Screen.height - windowRect.height));
+            windowRect.x = Mathf.Clamp(windowRect.x, 2f, Mathf.Max(2f, Screen.width - windowRect.width - 2f));
+            windowRect.y = Mathf.Clamp(windowRect.y, 2f, Mathf.Max(2f, Screen.height - windowRect.height - 2f));
+            GUI.DrawTexture(new Rect(windowRect.x - 2f, windowRect.y - 2f, windowRect.width + 4f, windowRect.height + 4f), borderStrokeTex);
             GUI.DrawTexture(windowRect, opaqueBgTex);
             GUI.DrawTexture(new Rect(windowRect.x, windowRect.y, windowRect.width, 36f), headerBgTex);
             windowRect = GUI.Window(88421, windowRect, DrawWindow, "");
