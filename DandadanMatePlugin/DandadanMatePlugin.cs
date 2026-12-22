@@ -3055,14 +3055,19 @@ namespace DandadanMatePlugin
             if (sp.z <= 0f) return;
 
             int fSize = Mathf.Clamp(Mathf.RoundToInt(cfgBubbleFontSize), 10, 36);
-            float charW = fSize * (cfgBubbleBold ? 0.68f : 0.60f);
-            float padX = 22f;
-            float padY = 12f;
-            float innerW = Mathf.Clamp(activeSpeechText.Length * charW + 16f, 120f, 360f);
+            string coreTxt = cfgBubbleBold ? $"<b>{activeSpeechText}</b>" : activeSpeechText;
+            string sizedTxt = $"<size={fSize}>{coreTxt}</size>";
+
+            // Measure exact rendered pixel width & height via GUIStyle (pixel-perfect symmetric padding on all 4 sides!)
+            var gc = new GUIContent(sizedTxt);
+            GUI.skin.label.CalcMinMaxWidth(gc, out float _, out float maxW);
+            float innerW = Mathf.Clamp(Mathf.Ceil(maxW) + 2f, 60f, 360f);
+            float innerH = Mathf.Ceil(GUI.skin.label.CalcHeight(gc, innerW));
+
+            float padX = 18f;
+            float padY = 10f;
             float bw = innerW + padX * 2f;
-            int lines = Mathf.Max(1, Mathf.CeilToInt((activeSpeechText.Length * charW) / Mathf.Max(80f, innerW - 10f)));
-            float lineH = fSize + 8f;
-            float bh = Mathf.Max(lineH + padY * 2f + 4f, lines * lineH + padY * 2f + 6f);
+            float bh = innerH + padY * 2f;
 
             // Match texture's 16px glow margin (out of 256x96 -> 224x64 interior) exactly so interior aligns 1:1 with (bx, by, bw, bh)
             float glowPadX = bw * (16f / 224f);
@@ -3074,9 +3079,7 @@ namespace DandadanMatePlugin
             Rect glowRect = new Rect(bx - glowPadX, by - glowPadY, bw + glowPadX * 2f, bh + glowPadY * 2f);
             GUI.DrawTexture(glowRect, GetOrCreateSpeechBubbleTex());
 
-            string coreTxt = cfgBubbleBold ? $"<b>{activeSpeechText}</b>" : activeSpeechText;
-            string sizedTxt = $"<size={fSize}>{coreTxt}</size>";
-            Rect textRect = new Rect(bx + padX, by + padY - 2f, bw - padX * 2f, bh - padY + 8f);
+            Rect textRect = new Rect(bx + padX, by + padY, innerW + 4f, innerH + 6f);
 
             // Soft multi-tap text shadow with Falloff + Intensity via Rich Text (zero stripped GUIStyle setters!)
             float sInt = Mathf.Clamp01(cfgBubbleShadowIntensity);
