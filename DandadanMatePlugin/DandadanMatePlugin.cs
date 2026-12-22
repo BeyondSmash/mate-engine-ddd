@@ -1,0 +1,3608 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using UniGLTF;
+using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.Networking;
+using UnityEngine.Playables;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.PostProcessing;
+using UnityEngine.SceneManagement;
+using VRM;
+
+namespace DandadanMatePlugin
+{
+    public static class DandadanBootstrap
+    {
+        private static string logPath;
+
+        public static void Log(string msg)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(logPath))
+                {
+                    string dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".";
+                    logPath = Path.Combine(dir, "DandadanMatePlugin.log");
+                }
+                File.AppendAllText(logPath, $"[{DateTime.Now:HH:mm:ss}] {msg}\n");
+            }
+            catch { }
+        }
+
+        private static bool attached = false;
+        public static void AttachViaCanvas()
+        {
+            Canvas.willRenderCanvases += OnFirstCanvasRender;
+            Log("Subscribed to Canvas.willRenderCanvases!");
+        }
+
+        private static void OnFirstCanvasRender()
+        {
+            Canvas.willRenderCanvases -= OnFirstCanvasRender;
+            if (attached) return;
+            attached = true;
+            try
+            {
+                if (DandadanController.Instance == null)
+                {
+                    var go = new GameObject("DandadanMatePluginHost");
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                    go.AddComponent<DandadanController>();
+                    Log("Spawned DandadanController on main thread!");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"OnFirstCanvasRender error: {ex}");
+            }
+        }
+
+        private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            try
+            {
+                if (DandadanController.Instance == null)
+                {
+                    var go = new GameObject("DandadanMatePluginHost");
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                    go.AddComponent<DandadanController>();
+                    Log("Spawned DandadanController on scene load");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"OnSceneLoaded error: {ex}");
+            }
+        }
+    }
+
+    public class DandadanController : MonoBehaviour
+    {
+        public static DandadanController Instance;
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+        [DllImport("user32.dll")]
+        private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+        [DllImport("user32.dll")]
+        private static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+        [DllImport("user32.dll")]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+        private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+        [DllImport("user32.dll")]
+        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+        private const int GWL_EXSTYLE = -20;
+        private const long WS_EX_LAYERED = 0x00080000L;
+        private const uint LWA_ALPHA = 0x00000002;
+
+        private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        private const int VK_CONTROL = 0x11;
+        private const int VK_MENU = 0x12; // Alt
+        private const int VK_M = 0x4D;
+        private const int VK_V = 0x56;
+        private const int VK_N = 0x4E;
+        private const int VK_R = 0x52;
+        private const int VK_F = 0x46;
+        private const int VK_A = 0x41;
+
+        private bool prevComboM = false;
+        private bool prevComboH = false;
+        private bool prevComboN = false;
+        private bool prevComboR = false;
+        private bool prevComboF = false;
+        private bool prevComboA = false;
+        private bool avatarFrozen = false;
+        private int currentMonitorIndex = 0;
+
+        // Settings
+        private string cfgPath;
+        private bool cfgDisableShadows = true;
+        private bool cfgAutoHusbando = true;
+        private bool cfgEnableColorGrading = false;
+        private float cfgExposure = 0f;
+        private float cfgGamma = 0f;
+        private float cfgContrast = 0f;
+        private float cfgSaturation = 0f;
+        private float cfgVibrance = 0f;
+        private float cfgTemperature = 0f;
+        private float cfgTint = 0f;
+        private float cfgLightMultiplier = 1f;
+        private bool cfgRandomCompassAnims = false;
+        private float cfgRandomAnimInterval = 60f;
+        private bool cfgPlayVoiceWithAnim = true;
+        private string cfgCompassRoot = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame";
+        private bool cfgAntiCheatGuard = true;
+        private bool cfgAutoHideDuringGames = false;
+        private string cfgExtraGameProcesses = "";
+
+        // Rim Light settings (VRM MToon shader)
+        private bool cfgEnableRimLight = false;
+        private float cfgRimIntensity = 0.8f;
+        private float cfgRimReach = 0.15f;
+        private float cfgRimSharpness = 4.0f;
+        private float cfgRimLightMix = 0.5f;
+        private float cfgRimR = 1.0f;
+        private float cfgRimG = 1.0f;
+        private float cfgRimB = 1.0f;
+        private float cfgModelOpacity = 1.0f;
+        private int cfgOpacityMode = 0; // 0=Flattened 2D (DWM), 1=3D Depth-Sorted, 2=3D Soft Blend
+        private Vector2 visualsScroll = Vector2.zero;
+        private Vector2 modelsScroll = Vector2.zero;
+        private struct OrigMatAlpha
+        {
+            public float ColorA;
+            public float BaseColorA;
+            public float ShadeA;
+            public int RenderQueue;
+            public float BlendMode;
+            public float AlphaMode;
+            public float SrcBlend;
+            public float DstBlend;
+            public float ZWrite;
+            public bool HasBlendMode;
+            public bool HasAlphaMode;
+            public bool WasAlphaBlend;
+            public bool WasAlphaTest;
+            public bool WasMToonTrans;
+        }
+        private bool loggedShaderDiag = false;
+        private Dictionary<Material, OrigMatAlpha> origMatAlphas = new Dictionary<Material, OrigMatAlpha>();
+        // Audio settings
+        private bool cfgMuteStartupSound = false;
+        private bool cfgDisableStartupPitchVar = false;
+        private string cfgCustomStartupAudio = "";
+        private string cfgStartupAudioMomo = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_dm00_home_start01.wav";
+        private string cfgStartupAudioOkarun = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_do00_home_start01.wav";
+        private string cfgStartupAudioTurbo = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_do00_taunt01.wav";
+        private float cfgStartupVolume = 0.40f;
+        private bool cfgMuteModels = false;
+        private float cfgModelVolume = 0.45f;
+        private bool cfgEnableGlobalHotkeys = true;
+        private float cfgSitYOffset = 0f;
+        private bool cfgHasSavedSitYOffset = false;
+        private Dictionary<string, float> cfgPerSitYOffsets = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgPerSitSpine = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgPerSitLLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgPerSitRLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private bool cfgClipBehindTaskbar = true;
+        private HashSet<string> cfgExcludedAnims = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private HashSet<string> cfgExcludedAnimsMale = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private HashSet<string> ActiveExcludedAnims => IsCurrentAvatarMale() ? cfgExcludedAnimsMale : cfgExcludedAnims;
+        private string lastSitClipKey = "";
+        private string activeSitClipKey = "";
+        private bool hasPrevWinPos = false;
+        private int prevWinLeft = 0;
+        private int prevWinTop = 0;
+        private bool cfgSnapToTaskbarTop = false;
+        private float cfgStandYOffset = 0f;
+        private float cfgFootPitch = 0f;
+        private bool prevSnapApplied = false;
+        private float snapAppliedDeltaY = 0f;
+        private float origUnsnappedY = float.NaN;
+        private bool loggedSnapDiag = false;
+        private float origStartupVol = -1f;
+        private float origStartupPitchMin = -1f;
+        private float origStartupPitchMax = -1f;
+        private List<AudioClip> origStartupClips = null;
+        private AudioClip loadedCustomStartupClip = null;
+        private string loadedCustomStartupPath = "";
+
+        // Runtime state
+        private bool showWindow = false;
+        private bool avatarHidden = false;
+        private Rect windowRect = new Rect(40, 40, 500, 680);
+        private Vector2 animScroll = Vector2.zero;
+        private int activeTab = 0; // 0=Visuals, 1=Audio, 2=Anims, 3=Hotkeys
+        private float liveSitYOffset = 0f;
+        private bool sitOffsetInitialized = false;
+        private bool wasBlockingDrag = false;
+        private List<Behaviour> pausedDragBehaviours = new List<Behaviour>();
+        private Vector3 lockedAvatarPos;
+        private Vector3 lockedAvatarScale;
+        private bool avatarPosLocked = false;
+        private float antiCheatCheckTimer = 0f;
+        private bool antiCheatPausedSitting = false;
+        private bool antiCheatHidAvatar = false;
+        private string activeDetectedGame = "";
+        private GameObject lastTrackedAvatar = null;
+        private bool trayHooked = false;
+
+        private Dictionary<Light, float> originalLightIntensity = new Dictionary<Light, float>();
+        private PostProcessVolume customPPVolume;
+        private ColorGrading customColorGrading;
+        private Texture2D opaqueBgTex;
+        private Texture2D headerBgTex;
+        private Texture2D glassesMatCapTex;
+        private Dictionary<string, string> sliderTextBufs = new Dictionary<string, string>();
+
+        // #COMPASS Animations & Tandem
+        private List<CompassPoseClip> momoCompassPoses = new List<CompassPoseClip>();
+        private List<CompassPoseClip> okarunCompassPoses = new List<CompassPoseClip>();
+        private List<CompassPoseClip> okarunTurboCompassPoses = new List<CompassPoseClip>();
+        private CompassPoseRunner mainCompassRunner = new CompassPoseRunner();
+        private CompassPoseRunner tandemCompassRunner = new CompassPoseRunner();
+        private bool compassAnimCharOkarun = false;
+        private PlayableGraph mainGraph;
+        private bool mainGraphActive = false;
+        private float mainClipRemaining = 0f;
+        private bool manualAnimHold = true;
+        private string manualAnimClipName = "";
+        private int animFilterTab = 4; // 0=Sit, 1=Idle, 2=Dance, 3=All, 4=#COMPASS
+        private List<AnimationClip> cachedMateClips = new List<AnimationClip>();
+        private RuntimeAnimatorController cachedMateCtrl = null;
+
+        private RuntimeGltfInstance tandemInstance;
+        private PlayableGraph tandemGraph;
+        private bool tandemGraphActive = false;
+        private bool keepTandemVisible = false;
+        private bool tandemUseTurbo = false;
+        private float tandemOffsetX = 0.72f;
+        private AudioSource voiceSource;
+        private Dictionary<string, string> voiceTranscripts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private bool cfgShowSpeechBubble = true;
+        private float cfgBubbleYOffset = -40f;
+        private float cfgBubbleFontSize = 15f;
+        private bool cfgBubbleBold = true;
+        private float cfgBubbleShadowIntensity = 0.75f;
+        private float cfgBubbleShadowFalloff = 2.0f;
+        private Vector2 audioScroll = Vector2.zero;
+        private string activeSpeechText = "";
+        private float speechBubbleTimer = 0f;
+        private BlendShapePreset activeVoiceMood = BlendShapePreset.Neutral;
+        private bool voiceExprActive = false;
+
+        // Session persistence (position/monitor, scale, active/locked anim)
+        private bool cfgHasSavedWinPos = false;
+        private int cfgSavedWinX = 0;
+        private int cfgSavedWinY = 0;
+        private bool cfgHasSavedScale = false;
+        private float cfgSavedScale = 1.0f;
+        private string cfgLastAnimName = "";
+        private bool cfgLastAnimIsCompass = true;
+        private bool cfgLastAnimOkarun = false;
+        private bool cfgLastAnimHold = true;
+        private bool cfgSavedWasSitting = false;
+        private string cfgSavedSitClipName = "";
+        private float sessionSaveTimer = 0f;
+        private bool sessionRestored = false;
+
+        // Auto-Play Scheduler: 0=Off, 1=Pool (Idle <-> Unique), 2=Single Anim Lock
+        private int cfgAutoAnimMode = 0;
+        private float cfgNonIdleFreq = 0.50f; // 0=rare (180s idle), 0.5=balanced (~35s), 1.0=frequent (3s)
+        private string cfgLockedAnimName = "";
+        private bool cfgLockedAnimIsCompass = true;
+        private bool cfgLockedAnimOkarun = false;
+        private string lastPoolAnimName = "";
+        private float poolIdleTimer = 0f;
+
+        private string statusMessage = "Ready (Ctrl+Alt+M: Panel | Ctrl+Alt+V: Hide | Ctrl+Alt+N: Next Monitor)";
+
+        private static readonly string[] MaleKeywords = { "okarun", "evileye", "cm00", "at00", "jiji", "male" };
+        private static readonly HashSet<string> DefaultAntiCheatAndGames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "vgc", "VALORANT-Win64-Shipping", "EasyAntiCheat", "EasyAntiCheat_EOS",
+            "BEService", "BEDaisy", "EAAntiCheat.GameService", "FaceitService",
+            "FortniteClient-Win64-Shipping", "cs2", "r5apex", "Overwatch",
+            "League of Legends", "RainbowSix", "TslGame", "helldivers2",
+            "Marvel-Win64-Shipping", "ELDENRING", "cod", "ModernWarfare",
+        };
+
+        private void Awake()
+        {
+            Instance = this;
+            cfgPath = Path.Combine(Application.persistentDataPath, "DandadanMatePlugin.ini");
+            LoadConfig();
+
+            voiceSource = gameObject.AddComponent<AudioSource>();
+            voiceSource.playOnAwake = false;
+            voiceSource.spatialBlend = 0f;
+
+            // Apply startup audio overrides immediately before PlayStartupDelayed fires
+            ApplyAudioSettings();
+            StartCoroutine(InitialSetupCo());
+        }
+
+        private IEnumerator InitialSetupCo()
+        {
+            yield return new WaitForSeconds(1.5f);
+            HookSystemTray();
+            ApplyShadowSettings();
+            ApplyColorCorrection();
+            ApplyRimLight();
+            ApplyGlassesShaderFix();
+            ApplyOpacity();
+            ApplyAudioSettings();
+            UnlockAvatarScaleLimits();
+            LoadVoiceTranscripts();
+            StartCoroutine(RestoreSessionDelayedCo());
+            if (cfgHasSavedSitYOffset)
+            {
+                var sitSlider = GetSitYOffsetSlider();
+                if (sitSlider != null)
+                {
+                    if (sitSlider.minValue > -2.0f) sitSlider.minValue = -2.0f;
+                    if (sitSlider.maxValue < 2.0f) sitSlider.maxValue = 2.0f;
+                    liveSitYOffset = cfgSitYOffset;
+                    sitSlider.value = cfgSitYOffset;
+                    sitOffsetInitialized = true;
+                }
+            }
+            LoadCompassAnimationBundles();
+            CheckAutoHusbandoFromSettings();
+            DandadanBootstrap.Log($"InitialSetupCo done! cfgPath={cfgPath}, trayHooked={trayHooked}");
+        }
+
+        private void OnApplicationQuit()
+        {
+            CaptureSessionState();
+            SaveConfig();
+            StopMainCustomAnim();
+            DespawnTandem();
+        }
+
+        private void LoadConfig()
+        {
+            try
+            {
+                if (!File.Exists(cfgPath)) { SaveConfig(); return; }
+                foreach (var raw in File.ReadAllText(cfgPath).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int eq = raw.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = raw.Substring(0, eq).Trim();
+                    string v = raw.Substring(eq + 1).Trim();
+                    switch (k)
+                    {
+                        case "DisableShadows": bool.TryParse(v, out cfgDisableShadows); break;
+                        case "AutoHusbando": bool.TryParse(v, out cfgAutoHusbando); break;
+                        case "EnableColorGrading": bool.TryParse(v, out cfgEnableColorGrading); break;
+                        case "Exposure": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgExposure); break;
+                        case "Gamma": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgGamma); break;
+                        case "Contrast": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgContrast); break;
+                        case "Saturation": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgSaturation); break;
+                        case "Vibrance": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgVibrance); break;
+                        case "Temperature": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgTemperature); break;
+                        case "Tint": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgTint); break;
+                        case "LightMultiplier": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgLightMultiplier); break;
+                        case "RandomCompassAnims": bool.TryParse(v, out cfgRandomCompassAnims); break;
+                        case "RandomAnimInterval": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRandomAnimInterval); break;
+                        case "PlayVoiceWithAnim": bool.TryParse(v, out cfgPlayVoiceWithAnim); break;
+                        case "CompassRoot": if (!string.IsNullOrEmpty(v)) cfgCompassRoot = v; break;
+                        case "AntiCheatGuard": bool.TryParse(v, out cfgAntiCheatGuard); break;
+                        case "AutoHideDuringGames": bool.TryParse(v, out cfgAutoHideDuringGames); break;
+                        case "ExtraGameProcesses": cfgExtraGameProcesses = v; break;
+                        case "MuteStartupSound": bool.TryParse(v, out cfgMuteStartupSound); break;
+                        case "DisableStartupPitchVar": bool.TryParse(v, out cfgDisableStartupPitchVar); break;
+                        case "CustomStartupAudio": cfgCustomStartupAudio = v; break;
+                        case "StartupAudioMomo": cfgStartupAudioMomo = v; break;
+                        case "StartupAudioOkarun": cfgStartupAudioOkarun = v; break;
+                        case "StartupAudioTurbo": cfgStartupAudioTurbo = v; break;
+                        case "StartupVolume": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgStartupVolume); break;
+                        case "MuteModels": bool.TryParse(v, out cfgMuteModels); break;
+                        case "ModelVolume": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelVolume); break;
+                        case "EnableGlobalHotkeys": bool.TryParse(v, out cfgEnableGlobalHotkeys); break;
+                        case "SitYOffset":
+                            if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgSitYOffset))
+                                cfgHasSavedSitYOffset = true;
+                            break;
+                        case "SnapToTaskbarTop": bool.TryParse(v, out cfgSnapToTaskbarTop); break;
+                        case "ClipBehindTaskbar": bool.TryParse(v, out cfgClipBehindTaskbar); break;
+                        case "StandYOffset": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgStandYOffset); break;
+                        case "FootPitch": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgFootPitch); break;
+                        case "EnableRimLight": bool.TryParse(v, out cfgEnableRimLight); break;
+                        case "RimIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimIntensity); break;
+                        case "RimReach": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimReach); break;
+                        case "RimSharpness": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimSharpness); break;
+                        case "RimLightMix": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimLightMix); break;
+                        case "RimR": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimR); break;
+                        case "RimG": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimG); break;
+                        case "RimB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimB); break;
+                        case "ModelOpacity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelOpacity); break;
+                        case "OpacityMode": int.TryParse(v, out cfgOpacityMode); break;
+                        case "ShowSpeechBubble": bool.TryParse(v, out cfgShowSpeechBubble); break;
+                        case "BubbleYOffset": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBubbleYOffset); break;
+                        case "BubbleFontSize": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBubbleFontSize); break;
+                        case "BubbleBold": bool.TryParse(v, out cfgBubbleBold); break;
+                        case "BubbleShadowIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBubbleShadowIntensity); break;
+                        case "BubbleShadowFalloff": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBubbleShadowFalloff); break;
+                        case "SavedWinX": if (int.TryParse(v, out cfgSavedWinX)) cfgHasSavedWinPos = true; break;
+                        case "SavedWinY": if (int.TryParse(v, out cfgSavedWinY)) cfgHasSavedWinPos = true; break;
+                        case "SavedScale": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgSavedScale)) cfgHasSavedScale = true; break;
+                        case "LastAnimName": cfgLastAnimName = v; break;
+                        case "LastAnimIsCompass": bool.TryParse(v, out cfgLastAnimIsCompass); break;
+                        case "LastAnimOkarun": bool.TryParse(v, out cfgLastAnimOkarun); break;
+                        case "LastAnimHold": bool.TryParse(v, out cfgLastAnimHold); break;
+                        case "SavedWasSitting": bool.TryParse(v, out cfgSavedWasSitting); break;
+                        case "SavedSitClipName": cfgSavedSitClipName = v; break;
+                        case "AutoAnimMode": int.TryParse(v, out cfgAutoAnimMode); break;
+                        case "NonIdleFreq": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgNonIdleFreq); break;
+                        case "LockedAnimName": cfgLockedAnimName = v; break;
+                        case "LockedAnimIsCompass": bool.TryParse(v, out cfgLockedAnimIsCompass); break;
+                        case "LockedAnimOkarun": bool.TryParse(v, out cfgLockedAnimOkarun); break;
+                        case "TandemUseTurbo": bool.TryParse(v, out tandemUseTurbo); break;
+                        case "KeepTandemVisible": bool.TryParse(v, out keepTandemVisible); break;
+                        case "TandemOffsetX": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out tandemOffsetX); break;
+                        case "ExcludedAnims":
+                            cfgExcludedAnims.Clear();
+                            foreach (var part in v.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries))
+                            {
+                                string trimmed = part.Trim();
+                                if (!string.IsNullOrEmpty(trimmed)) cfgExcludedAnims.Add(trimmed);
+                            }
+                            break;
+                        case "ExcludedAnimsMale":
+                            cfgExcludedAnimsMale.Clear();
+                            foreach (var part in v.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries))
+                            {
+                                string trimmed = part.Trim();
+                                if (!string.IsNullOrEmpty(trimmed)) cfgExcludedAnimsMale.Add(trimmed);
+                            }
+                            break;
+                        default:
+                            if (k.StartsWith("SitYOffset_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float poseOff))
+                            {
+                                string poseKey = k.Substring("SitYOffset_".Length).Trim();
+                                if (!string.IsNullOrEmpty(poseKey))
+                                    cfgPerSitYOffsets[poseKey] = poseOff;
+                            }
+                            else if (k.StartsWith("SitSpine_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float spVal))
+                            {
+                                string pk = k.Substring("SitSpine_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitSpine[pk] = spVal;
+                            }
+                            else if (k.StartsWith("SitLLeg_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float llVal))
+                            {
+                                string pk = k.Substring("SitLLeg_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitLLeg[pk] = llVal;
+                            }
+                            else if (k.StartsWith("SitRLeg_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float rlVal))
+                            {
+                                string pk = k.Substring("SitRLeg_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitRLeg[pk] = rlVal;
+                            }
+                            break;
+                    }
+                }
+                DandadanBootstrap.Log($"Loaded config from {cfgPath}");
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"LoadConfig error: {ex.Message}"); }
+        }
+
+        private void SaveConfig()
+        {
+            try
+            {
+                var lines = new List<string>
+                {
+                    $"DisableShadows={cfgDisableShadows}",
+                    $"AutoHusbando={cfgAutoHusbando}",
+                    $"EnableColorGrading={cfgEnableColorGrading}",
+                    $"Exposure={cfgExposure.ToString(CultureInfo.InvariantCulture)}",
+                    $"Gamma={cfgGamma.ToString(CultureInfo.InvariantCulture)}",
+                    $"Contrast={cfgContrast.ToString(CultureInfo.InvariantCulture)}",
+                    $"Saturation={cfgSaturation.ToString(CultureInfo.InvariantCulture)}",
+                    $"Vibrance={cfgVibrance.ToString(CultureInfo.InvariantCulture)}",
+                    $"Temperature={cfgTemperature.ToString(CultureInfo.InvariantCulture)}",
+                    $"Tint={cfgTint.ToString(CultureInfo.InvariantCulture)}",
+                    $"LightMultiplier={cfgLightMultiplier.ToString(CultureInfo.InvariantCulture)}",
+                    $"RandomCompassAnims={cfgRandomCompassAnims}",
+                    $"RandomAnimInterval={cfgRandomAnimInterval.ToString(CultureInfo.InvariantCulture)}",
+                    $"PlayVoiceWithAnim={cfgPlayVoiceWithAnim}",
+                    $"CompassRoot={cfgCompassRoot}",
+                    $"AntiCheatGuard={cfgAntiCheatGuard}",
+                    $"AutoHideDuringGames={cfgAutoHideDuringGames}",
+                    $"ExtraGameProcesses={cfgExtraGameProcesses}",
+                    $"MuteStartupSound={cfgMuteStartupSound}",
+                    $"DisableStartupPitchVar={cfgDisableStartupPitchVar}",
+                    $"CustomStartupAudio={cfgCustomStartupAudio}",
+                    $"StartupAudioMomo={cfgStartupAudioMomo}",
+                    $"StartupAudioOkarun={cfgStartupAudioOkarun}",
+                    $"StartupAudioTurbo={cfgStartupAudioTurbo}",
+                    $"StartupVolume={cfgStartupVolume.ToString(CultureInfo.InvariantCulture)}",
+                    $"MuteModels={cfgMuteModels}",
+                    $"ModelVolume={cfgModelVolume.ToString(CultureInfo.InvariantCulture)}",
+                    $"EnableGlobalHotkeys={cfgEnableGlobalHotkeys}",
+                    $"SitYOffset={cfgSitYOffset.ToString(CultureInfo.InvariantCulture)}",
+                    $"SnapToTaskbarTop={cfgSnapToTaskbarTop}",
+                    $"ClipBehindTaskbar={cfgClipBehindTaskbar}",
+                    $"StandYOffset={cfgStandYOffset.ToString(CultureInfo.InvariantCulture)}",
+                    $"FootPitch={cfgFootPitch.ToString(CultureInfo.InvariantCulture)}",
+                    $"EnableRimLight={cfgEnableRimLight}",
+                    $"RimIntensity={cfgRimIntensity.ToString(CultureInfo.InvariantCulture)}",
+                    $"RimReach={cfgRimReach.ToString(CultureInfo.InvariantCulture)}",
+                    $"RimSharpness={cfgRimSharpness.ToString(CultureInfo.InvariantCulture)}",
+                    $"RimLightMix={cfgRimLightMix.ToString(CultureInfo.InvariantCulture)}",
+                    $"RimR={cfgRimR.ToString(CultureInfo.InvariantCulture)}",
+                    $"RimG={cfgRimG.ToString(CultureInfo.InvariantCulture)}",
+                    $"RimB={cfgRimB.ToString(CultureInfo.InvariantCulture)}",
+                    $"ModelOpacity={cfgModelOpacity.ToString(CultureInfo.InvariantCulture)}",
+                    $"OpacityMode={cfgOpacityMode}",
+                    $"ShowSpeechBubble={cfgShowSpeechBubble}",
+                    $"BubbleYOffset={cfgBubbleYOffset.ToString(CultureInfo.InvariantCulture)}",
+                    $"BubbleFontSize={cfgBubbleFontSize.ToString(CultureInfo.InvariantCulture)}",
+                    $"BubbleBold={cfgBubbleBold}",
+                    $"BubbleShadowIntensity={cfgBubbleShadowIntensity.ToString(CultureInfo.InvariantCulture)}",
+                    $"BubbleShadowFalloff={cfgBubbleShadowFalloff.ToString(CultureInfo.InvariantCulture)}",
+                    $"LastAnimName={cfgLastAnimName}",
+                    $"LastAnimIsCompass={cfgLastAnimIsCompass}",
+                    $"LastAnimOkarun={cfgLastAnimOkarun}",
+                    $"LastAnimHold={cfgLastAnimHold}",
+                    $"SavedWasSitting={cfgSavedWasSitting}",
+                    $"SavedSitClipName={cfgSavedSitClipName}",
+                    $"AutoAnimMode={cfgAutoAnimMode}",
+                    $"NonIdleFreq={cfgNonIdleFreq.ToString(CultureInfo.InvariantCulture)}",
+                    $"LockedAnimName={cfgLockedAnimName}",
+                    $"LockedAnimIsCompass={cfgLockedAnimIsCompass}",
+                    $"LockedAnimOkarun={cfgLockedAnimOkarun}",
+                    $"TandemUseTurbo={tandemUseTurbo}",
+                    $"KeepTandemVisible={keepTandemVisible}",
+                    $"TandemOffsetX={tandemOffsetX.ToString(CultureInfo.InvariantCulture)}",
+                    $"ExcludedAnims={string.Join("|", cfgExcludedAnims.OrderBy(x => x))}",
+                    $"ExcludedAnimsMale={string.Join("|", cfgExcludedAnimsMale.OrderBy(x => x))}",
+                };
+                foreach (var kv in cfgPerSitYOffsets.OrderBy(x => x.Key))
+                    lines.Add($"SitYOffset_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgPerSitSpine.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitSpine_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgPerSitLLeg.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitLLeg_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgPerSitRLeg.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitRLeg_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                if (cfgHasSavedWinPos)
+                {
+                    lines.Add($"SavedWinX={cfgSavedWinX}");
+                    lines.Add($"SavedWinY={cfgSavedWinY}");
+                }
+                if (cfgHasSavedScale)
+                    lines.Add($"SavedScale={cfgSavedScale.ToString(CultureInfo.InvariantCulture)}");
+                File.WriteAllText(cfgPath, string.Join("\n", lines));
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"SaveConfig error: {ex.Message}"); }
+        }
+
+        private void HookSystemTray()
+        {
+            if (trayHooked) return;
+            try
+            {
+                var trayType = typeof(SystemTray).Assembly.GetType("Utils.TrayIcon");
+                if (trayType == null) return;
+                var fOnBuild = trayType.GetField("OnBuildMenu", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (fOnBuild == null) return;
+                var orig = fOnBuild.GetValue(null) as Func<List<(string, Action)>>;
+                if (orig == null) return;
+
+                Func<List<(string, Action)>> wrapped = () =>
+                {
+                    var list = orig();
+                    if (list == null) return list;
+
+                    // Insert "Move to Next Monitor" directly under "Move To Main Monitor"
+                    int mainMonIdx = list.FindIndex(item => item.Item1 != null && item.Item1.IndexOf("Main Monitor", StringComparison.OrdinalIgnoreCase) >= 0);
+                    var nextMonItem = ("Move to Next Monitor (Ctrl+Alt+N)", (Action)(() => MoveToNextMonitor()));
+                    if (mainMonIdx >= 0) list.Insert(mainMonIdx + 1, nextMonItem);
+                    else list.Insert(0, nextMonItem);
+
+                    int quitIdx = list.FindIndex(item => item.Item1 != null && item.Item1.IndexOf("Quit", StringComparison.OrdinalIgnoreCase) >= 0);
+                    var extras = new List<(string, Action)>
+                    {
+                        ("Dandadan Controls (Ctrl+Alt+M)", () => showWindow = !showWindow),
+                        (avatarHidden ? "Show Avatar (Ctrl+Alt+V)" : "Hide Avatar (Ctrl+Alt+V)", () => ToggleHideAvatar()),
+                        (avatarFrozen ? "Unfreeze Frame (Ctrl+Alt+F)" : "Freeze Frame (Ctrl+Alt+F)", () => ToggleFreezeFrame()),
+                        ("Cycle Animation (Ctrl+Alt+A)", () => CycleNextAnimation()),
+                        (cfgEnableGlobalHotkeys ? "[ON] Global Hotkeys (Click to Disable)" : "[OFF] Global Hotkeys (Click to Enable)", () => { cfgEnableGlobalHotkeys = !cfgEnableGlobalHotkeys; SaveConfig(); statusMessage = cfgEnableGlobalHotkeys ? "Global Hotkeys ON" : "Global Hotkeys OFF (Tray-only)"; }),
+                        ("Restart MateEngine (Ctrl+Alt+R)", () => RestartApp()),
+                    };
+                    if (quitIdx >= 0) list.InsertRange(quitIdx, extras);
+                    else list.AddRange(extras);
+                    return list;
+                };
+                fOnBuild.SetValue(null, wrapped);
+                trayHooked = true;
+            }
+            catch (Exception ex)
+            {
+                DandadanBootstrap.Log($"HookSystemTray error: {ex.Message}");
+            }
+        }
+
+        public void MoveToNextMonitor()
+        {
+            try
+            {
+                var monitors = new List<RECT>();
+                EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data) =>
+                {
+                    monitors.Add(r);
+                    return true;
+                }, IntPtr.Zero);
+
+                if (monitors.Count <= 1)
+                {
+                    statusMessage = "Only 1 monitor detected";
+                    return;
+                }
+
+                // Prefer UniWindowController.monitorToFit if available
+                var toggles = FindFirstObjectByType<SettingsHandlerToggles>();
+                var uwc = GetField(toggles, "uniWindowController");
+                if (uwc != null)
+                {
+                    var pMon = uwc.GetType().GetProperty("monitorToFit", BindingFlags.Instance | BindingFlags.Public);
+                    var pFit = uwc.GetType().GetProperty("shouldFitMonitor", BindingFlags.Instance | BindingFlags.Public);
+                    if (pMon != null && pMon.CanWrite)
+                    {
+                        int cur = Convert.ToInt32(pMon.GetValue(uwc));
+                        int next = (cur + 1) % monitors.Count;
+                        pMon.SetValue(uwc, next);
+                        if (pFit != null && pFit.CanWrite) pFit.SetValue(uwc, true);
+                        currentMonitorIndex = next;
+                        statusMessage = $"Moved to Monitor {next + 1} / {monitors.Count}";
+                        DandadanBootstrap.Log(statusMessage);
+                        return;
+                    }
+                }
+
+                // Fallback: move Unity overlay HWND directly to the next monitor rect
+                IntPtr hwnd = IntPtr.Zero;
+                var taskbar = FindFirstObjectByType<AvatarTaskbarController>();
+                if (taskbar != null)
+                {
+                    var fHwnd = GetField(taskbar, "unityHWND");
+                    if (fHwnd is IntPtr p && p != IntPtr.Zero) hwnd = p;
+                }
+                if (hwnd == IntPtr.Zero)
+                    hwnd = Process.GetCurrentProcess().MainWindowHandle;
+                if (hwnd == IntPtr.Zero)
+                    hwnd = FindWindow("UnityWndClass", null);
+
+                if (hwnd != IntPtr.Zero)
+                {
+                    // Find which monitor we're currently on by window center
+                    if (GetWindowRect(hwnd, out RECT wr))
+                    {
+                        int cx = (wr.Left + wr.Right) / 2;
+                        int cy = (wr.Top + wr.Bottom) / 2;
+                        for (int i = 0; i < monitors.Count; i++)
+                        {
+                            if (cx >= monitors[i].Left && cx < monitors[i].Right && cy >= monitors[i].Top && cy < monitors[i].Bottom)
+                            {
+                                currentMonitorIndex = i;
+                                break;
+                            }
+                        }
+                    }
+                    int next = (currentMonitorIndex + 1) % monitors.Count;
+                    var mr = monitors[next];
+                    MoveWindow(hwnd, mr.Left, mr.Top, mr.Right - mr.Left, mr.Bottom - mr.Top, true);
+                    currentMonitorIndex = next;
+                    statusMessage = $"Moved to Monitor {next + 1} / {monitors.Count}";
+                    DandadanBootstrap.Log(statusMessage);
+                }
+            }
+            catch (Exception ex)
+            {
+                statusMessage = $"Move monitor error: {ex.Message}";
+                DandadanBootstrap.Log(statusMessage);
+            }
+        }
+
+        public void RestartApp()
+        {
+            try
+            {
+                SaveConfig();
+                string exePath = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "MateEngineX.exe"));
+                if (File.Exists(exePath))
+                {
+                    CaptureSessionState();
+                    SaveConfig();
+                    string exeDir = Path.GetDirectoryName(exePath) ?? "";
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = $"/C timeout /t 2 /nobreak >nul & explorer.exe \"{exePath}\"",
+                        WorkingDirectory = exeDir,
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        CreateNoWindow = true,
+                    });
+                }
+                Application.Quit();
+            }
+            catch (Exception ex)
+            {
+                DandadanBootstrap.Log($"RestartApp error: {ex.Message}");
+            }
+        }
+
+        private static void SetField(object obj, string name, object val)
+        {
+            if (obj == null) return;
+            var f = obj.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            f?.SetValue(obj, val);
+        }
+
+        private static AudioType GuessAudioType(string path)
+        {
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".ogg") return AudioType.OGGVORBIS;
+            if (ext == ".mp3") return AudioType.MPEG;
+            return AudioType.WAV;
+        }
+
+        private string GetActiveCharacterKey()
+        {
+            string hint = lastSwitchedVrmName;
+            if (string.IsNullOrEmpty(hint))
+            {
+                var av = GetCurrentAvatarObject();
+                if (av != null)
+                {
+                    foreach (var r in av.GetComponentsInChildren<Renderer>(true))
+                    {
+                        if (r == null) continue;
+                        string gn = r.gameObject.name;
+                        if (gn.IndexOf("okarun", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            gn.IndexOf("momo", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            gn.IndexOf("turbo", StringComparison.OrdinalIgnoreCase) >= 0)
+                        { hint = gn; break; }
+                        if (r.sharedMaterials != null)
+                        {
+                            foreach (var m in r.sharedMaterials)
+                            {
+                                if (m != null && (m.name.IndexOf("okarun", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  m.name.IndexOf("momo", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  m.name.IndexOf("turbo", StringComparison.OrdinalIgnoreCase) >= 0))
+                                { hint = m.name; break; }
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(hint)) break;
+                    }
+                }
+            }
+            if (string.IsNullOrEmpty(hint))
+            {
+                try
+                {
+                    string settingsFile = Path.Combine(Application.persistentDataPath, "settings.json");
+                    if (File.Exists(settingsFile))
+                    {
+                        string txt = File.ReadAllText(settingsFile);
+                        int idx = txt.IndexOf("\"selectedModelPath\"", StringComparison.OrdinalIgnoreCase);
+                        if (idx >= 0)
+                        {
+                            int q1 = txt.IndexOf('"', idx + 20);
+                            int q2 = q1 >= 0 ? txt.IndexOf('"', q1 + 1) : -1;
+                            if (q1 >= 0 && q2 > q1) hint = txt.Substring(q1 + 1, q2 - q1 - 1);
+                        }
+                    }
+                }
+                catch { }
+            }
+            if (string.IsNullOrEmpty(hint)) return "momo";
+            string lower = hint.ToLowerInvariant();
+            if (lower.Contains("okarun") && lower.Contains("turbo")) return "turbo";
+            if (lower.Contains("okarun")) return "okarun";
+            return "momo";
+        }
+
+        private bool IsCurrentAvatarMale()
+        {
+            string k = GetActiveCharacterKey();
+            return k == "okarun" || k == "turbo";
+        }
+
+        private string GetEffectiveStartupAudioPath()
+        {
+            string key = GetActiveCharacterKey();
+            string perChar = key == "turbo" ? cfgStartupAudioTurbo : (key == "okarun" ? cfgStartupAudioOkarun : cfgStartupAudioMomo);
+            if (!string.IsNullOrEmpty(perChar) && File.Exists(perChar)) return perChar;
+            return cfgCustomStartupAudio;
+        }
+
+        private static float PerceptualGain(float slider01)
+        {
+            float c = Mathf.Clamp01(slider01);
+            return Mathf.Pow(c, 2.5f);
+        }
+
+        private void ApplyAudioSettings()
+        {
+            try
+            {
+                // 1. Startup sound (MenuAudioHandler) — uses its own perceptual Startup Volume
+                float startupGain = cfgMuteStartupSound ? 0f : PerceptualGain(cfgStartupVolume);
+                var menuAudio = FindFirstObjectByType<MenuAudioHandler>();
+                if (menuAudio != null)
+                {
+                    if (origStartupVol < 0f)
+                    {
+                        origStartupVol = Convert.ToSingle(GetField(menuAudio, "startupVolume") ?? 1f);
+                        origStartupPitchMin = Convert.ToSingle(GetField(menuAudio, "startupPitchMin") ?? 0.9f);
+                        origStartupPitchMax = Convert.ToSingle(GetField(menuAudio, "startupPitchMax") ?? 1.1f);
+                        var origList = GetField(menuAudio, "startupSounds") as List<AudioClip>;
+                        if (origList != null) origStartupClips = new List<AudioClip>(origList);
+                    }
+
+                    SetField(menuAudio, "startupVolume", startupGain);
+                    SetField(menuAudio, "startupPitchMin", cfgDisableStartupPitchVar ? 1.0f : origStartupPitchMin);
+                    SetField(menuAudio, "startupPitchMax", cfgDisableStartupPitchVar ? 1.0f : origStartupPitchMax);
+
+                    string activeStartupPath = GetEffectiveStartupAudioPath();
+                    if (!string.IsNullOrEmpty(activeStartupPath) && File.Exists(activeStartupPath))
+                    {
+                        if (loadedCustomStartupPath != activeStartupPath || loadedCustomStartupClip == null)
+                        {
+                            StartCoroutine(LoadCustomStartupClipCo(activeStartupPath, menuAudio, false));
+                        }
+                        else
+                        {
+                            SetField(menuAudio, "startupSounds", new List<AudioClip> { loadedCustomStartupClip });
+                        }
+                    }
+                    else if (origStartupClips != null)
+                    {
+                        SetField(menuAudio, "startupSounds", new List<AudioClip>(origStartupClips));
+                    }
+                }
+
+                // 2. Model / Pet audio mute & perceptual volume
+                float effectiveVol = cfgMuteModels ? 0f : PerceptualGain(cfgModelVolume);
+                if (voiceSource != null)
+                {
+                    voiceSource.volume = effectiveVol;
+                }
+
+                var audioSettings = FindFirstObjectByType<SettingsHandlerAudio>();
+                if (audioSettings != null)
+                {
+                    var petSlider = GetField(audioSettings, "petVolumeSlider") as UnityEngine.UI.Slider;
+                    if (petSlider != null)
+                    {
+                        float sliderVal = Mathf.Clamp(effectiveVol, petSlider.minValue, petSlider.maxValue);
+                        if (Mathf.Abs(petSlider.value - sliderVal) > 0.005f)
+                            petSlider.value = sliderVal;
+                    }
+                    var petSources = GetField(audioSettings, "petAudioSources") as List<AudioSource>;
+                    if (petSources != null)
+                    {
+                        foreach (var src in petSources)
+                        {
+                            if (src == null) continue;
+                            src.volume = Mathf.Clamp01(effectiveVol);
+                        }
+                    }
+                }
+
+                foreach (var pvr in FindObjectsByType<PetVoiceReactionHandler>(FindObjectsSortMode.None))
+                {
+                    foreach (var fname in new[] { "voiceAudioSource", "layeredAudioSource" })
+                    {
+                        var src = GetField(pvr, fname) as AudioSource;
+                        if (src != null) src.volume = Mathf.Clamp01(effectiveVol);
+                    }
+                }
+
+                foreach (var dragSnd in FindObjectsByType<AvatarDragSoundHandler>(FindObjectsSortMode.None))
+                {
+                    foreach (var fname in new[] { "dragStartSound", "dragStopSound" })
+                    {
+                        var src = GetField(dragSnd, fname) as AudioSource;
+                        if (src != null) src.volume = Mathf.Clamp01(effectiveVol);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DandadanBootstrap.Log($"ApplyAudioSettings error: {ex.Message}");
+            }
+        }
+
+        private IEnumerator LoadCustomStartupClipCo(string path, MenuAudioHandler menuAudio, bool playTestAfter)
+        {
+            string uri = "file:///" + path.Replace("\\", "/");
+            using (var req = UnityWebRequestMultimedia.GetAudioClip(uri, GuessAudioType(path)))
+            {
+                yield return req.SendWebRequest();
+                if (req.result == UnityWebRequest.Result.Success)
+                {
+                    var clip = DownloadHandlerAudioClip.GetContent(req);
+                    if (clip != null)
+                    {
+                        loadedCustomStartupClip = clip;
+                        loadedCustomStartupPath = path;
+                        if (menuAudio != null)
+                            SetField(menuAudio, "startupSounds", new List<AudioClip> { clip });
+                        statusMessage = $"Loaded startup audio: {Path.GetFileName(path)}";
+                        if (playTestAfter && voiceSource != null)
+                        {
+                            voiceSource.pitch = cfgDisableStartupPitchVar ? 1.0f : UnityEngine.Random.Range(0.95f, 1.05f);
+                            voiceSource.volume = cfgMuteStartupSound ? 0f : PerceptualGain(cfgStartupVolume);
+                            voiceSource.Stop();
+                            voiceSource.clip = clip;
+                            voiceSource.Play();
+                            ShowVoiceBubbleForPath(path, clip.length);
+                        }
+                    }
+                }
+                else
+                {
+                    statusMessage = $"Audio load failed: {req.error}";
+                }
+            }
+        }
+
+        private void TestStartupSound(string overridePath = null)
+        {
+            if (cfgMuteStartupSound) { statusMessage = "Startup sound is muted!"; return; }
+            var menuAudio = FindFirstObjectByType<MenuAudioHandler>();
+            string targetPath = !string.IsNullOrEmpty(overridePath) ? overridePath : GetEffectiveStartupAudioPath();
+            if (!string.IsNullOrEmpty(targetPath) && File.Exists(targetPath))
+            {
+                StartCoroutine(LoadCustomStartupClipCo(targetPath, menuAudio, true));
+                return;
+            }
+            if (menuAudio != null)
+            {
+                var clips = GetField(menuAudio, "startupSounds") as List<AudioClip>;
+                if (clips != null && clips.Count > 0 && voiceSource != null)
+                {
+                    var c = clips[UnityEngine.Random.Range(0, clips.Count)];
+                    float p = cfgDisableStartupPitchVar ? 1.0f : UnityEngine.Random.Range(origStartupPitchMin > 0 ? origStartupPitchMin : 0.9f, origStartupPitchMax > 0 ? origStartupPitchMax : 1.1f);
+                    voiceSource.pitch = p;
+                    voiceSource.volume = cfgMuteStartupSound ? 0f : PerceptualGain(cfgStartupVolume);
+                    voiceSource.Stop();
+                    voiceSource.clip = c;
+                    voiceSource.Play();
+                    statusMessage = $"Testing startup sound (vol {cfgStartupVolume:F2}, pitch {p:F2})";
+                }
+            }
+        }
+
+        private static object GetField(object obj, string name)
+        {
+            if (obj == null) return null;
+            var f = obj.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return f?.GetValue(obj);
+        }
+
+        private GameObject GetCurrentAvatarObject()
+        {
+            var loader = FindFirstObjectByType<VRMLoader>();
+            if (loader != null)
+            {
+                var curr = GetField(loader, "currentModel") as GameObject;
+                if (curr != null && curr.activeInHierarchy) return curr;
+                var main = GetField(loader, "mainModel") as GameObject;
+                if (main != null && main.activeInHierarchy) return main;
+            }
+            var animCtrl = FindFirstObjectByType<AvatarAnimatorController>();
+            return animCtrl != null ? animCtrl.gameObject : null;
+        }
+
+        private Animator GetCurrentAvatarAnimator()
+        {
+            var go = GetCurrentAvatarObject();
+            if (go != null)
+            {
+                var anim = go.GetComponentInChildren<Animator>();
+                if (anim != null) return anim;
+            }
+            var ctrl = FindFirstObjectByType<AvatarAnimatorController>();
+            return GetField(ctrl, "animator") as Animator;
+        }
+
+        private string lastSwitchedVrmName = "";
+
+        private void CheckAutoHusbandoFromSettings()
+        {
+            if (!cfgAutoHusbando) return;
+            try
+            {
+                string hint = lastSwitchedVrmName;
+                if (string.IsNullOrEmpty(hint))
+                {
+                    // Check loaded avatar material/mesh names first (always up to date!)
+                    var av = GetCurrentAvatarObject();
+                    if (av != null)
+                    {
+                        foreach (var r in av.GetComponentsInChildren<Renderer>(true))
+                        {
+                            if (r == null) continue;
+                            if (r.gameObject.name.IndexOf("okarun", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                r.gameObject.name.IndexOf("momo", StringComparison.OrdinalIgnoreCase) >= 0)
+                            { hint = r.gameObject.name; break; }
+                            if (r.sharedMaterials != null)
+                            {
+                                foreach (var m in r.sharedMaterials)
+                                {
+                                    if (m != null && (m.name.IndexOf("okarun", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                      m.name.IndexOf("momo", StringComparison.OrdinalIgnoreCase) >= 0))
+                                    { hint = m.name; break; }
+                                }
+                            }
+                            if (!string.IsNullOrEmpty(hint)) break;
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(hint))
+                {
+                    string settingsFile = Path.Combine(Application.persistentDataPath, "settings.json");
+                    if (File.Exists(settingsFile))
+                    {
+                        string txt = File.ReadAllText(settingsFile);
+                        int idx = txt.IndexOf("\"selectedModelPath\"", StringComparison.OrdinalIgnoreCase);
+                        if (idx >= 0)
+                        {
+                            int q1 = txt.IndexOf('"', idx + 20);
+                            int q2 = q1 >= 0 ? txt.IndexOf('"', q1 + 1) : -1;
+                            if (q1 >= 0 && q2 > q1) hint = txt.Substring(q1 + 1, q2 - q1 - 1);
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(hint)) return;
+                string lower = hint.ToLowerInvariant();
+                bool shouldBeMale = MaleKeywords.Any(k => lower.Contains(k));
+                ApplyHusbandoState(shouldBeMale);
+            }
+            catch { }
+        }
+
+        private void ApplyHusbandoState(bool shouldBeMale)
+        {
+            var toggles = FindFirstObjectByType<SettingsHandlerToggles>(FindObjectsInactive.Include);
+            if (toggles != null)
+            {
+                var toggle = GetField(toggles, "enableHusbandoModeToggle") as UnityEngine.UI.Toggle;
+                if (toggle != null && toggle.isOn != shouldBeMale)
+                    toggle.isOn = shouldBeMale;
+            }
+            var animCtrl = FindFirstObjectByType<AvatarAnimatorController>(FindObjectsInactive.Include);
+            if (animCtrl != null)
+            {
+                SetField(animCtrl, "enableHusbandoMode", shouldBeMale);
+                var anim = GetCurrentAvatarAnimator();
+                if (anim != null)
+                {
+                    if (GetField(animCtrl, "isMaleParam") is int mp) anim.SetBool(mp, shouldBeMale);
+                    if (GetField(animCtrl, "isFemaleParam") is int fp) anim.SetBool(fp, !shouldBeMale);
+                }
+            }
+            statusMessage = $"Auto-Husbando: {(shouldBeMale ? "ON (Male)" : "OFF (Female)")}";
+        }
+
+        private void UnlockAvatarScaleLimits()
+        {
+            try
+            {
+                foreach (var sc in FindObjectsByType<AvatarScaleController>(FindObjectsSortMode.None))
+                {
+                    SetField(sc, "minSize", 0.08f);
+                    SetField(sc, "maxSize", 3.0f);
+                    var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
+                    if (sl != null) { sl.minValue = 0.08f; sl.maxValue = 3.0f; }
+                }
+                var sliders = FindFirstObjectByType<SettingsHandlerSliders>();
+                if (sliders != null)
+                {
+                    var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
+                    if (sl != null) { sl.minValue = 0.08f; sl.maxValue = 3.0f; }
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"UnlockAvatarScaleLimits error: {ex.Message}"); }
+        }
+
+        private static bool IsShadowMesh(Renderer r)
+        {
+            if (r == null || !(r is MeshRenderer)) return false;
+            string n = r.gameObject.name ?? "";
+            if (n.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                n.IndexOf("blob", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            if (r.sharedMaterials != null)
+            {
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m == null) continue;
+                    string mn = m.name ?? "";
+                    if (mn.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private List<Renderer> cachedShadowRenderers = new List<Renderer>();
+
+        private void ApplyShadowSettings()
+        {
+            bool disable = cfgDisableShadows;
+            cachedShadowRenderers.Clear();
+            foreach (var r in FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (r == null) continue;
+                r.shadowCastingMode = disable ? ShadowCastingMode.Off : ShadowCastingMode.On;
+                r.receiveShadows = !disable;
+                if (IsShadowMesh(r))
+                {
+                    r.enabled = !disable;
+                    cachedShadowRenderers.Add(r);
+                }
+            }
+        }
+
+        private void ApplyRimLight()
+        {
+            ApplyRimLightToObject(GetCurrentAvatarObject());
+            if (tandemInstance != null)
+                ApplyRimLightToObject(tandemInstance.Root);
+        }
+
+        private Texture2D GetOrCreateGlassesMatCap()
+        {
+            if (glassesMatCapTex != null) return glassesMatCapTex;
+            int sz = 128;
+            glassesMatCapTex = new Texture2D(sz, sz, TextureFormat.RGBA32, false);
+            glassesMatCapTex.wrapMode = TextureWrapMode.Clamp;
+            for (int y = 0; y < sz; y++)
+            {
+                float ny = (y / (float)(sz - 1)) * 2f - 1f;
+                for (int x = 0; x < sz; x++)
+                {
+                    float nx = (x / (float)(sz - 1)) * 2f - 1f;
+                    // Diagonal coordinate (45-degree anisotropic streak across the lens)
+                    float d = (nx * 0.78f + ny * 0.62f);
+                    // Primary sharp diagonal streak + subtle secondary parallel streak
+                    float s1 = Mathf.Exp(-Mathf.Pow((d - 0.18f) / 0.11f, 2f)) * 0.85f;
+                    float s2 = Mathf.Exp(-Mathf.Pow((d + 0.22f) / 0.055f, 2f)) * 0.45f;
+                    // Soft radial falloff so edges stay smooth
+                    float r2 = nx * nx + ny * ny;
+                    float mask = Mathf.Clamp01(1f - Mathf.Max(0f, r2 - 0.55f) * 2.2f);
+                    float v = Mathf.Clamp01((s1 + s2) * mask);
+                    glassesMatCapTex.SetPixel(x, y, new Color(v * 0.92f, v * 0.97f, v, 1f));
+                }
+            }
+            glassesMatCapTex.Apply();
+            return glassesMatCapTex;
+        }
+
+        private void ApplyGlassesShaderFix()
+        {
+            ApplyGlassesShaderFixToObject(GetCurrentAvatarObject());
+            if (tandemInstance != null)
+                ApplyGlassesShaderFixToObject(tandemInstance.Root);
+        }
+
+        private void ApplyGlassesShaderFixToObject(GameObject root)
+        {
+            if (root == null) return;
+            try
+            {
+                var matcap = GetOrCreateGlassesMatCap();
+                foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null) continue;
+                    var mats = r.sharedMaterials;
+                    if (mats == null) continue;
+                    foreach (var mat in mats)
+                    {
+                        if (mat == null || string.IsNullOrEmpty(mat.name)) continue;
+                        string mn = mat.name;
+                        bool isOkarunLens =
+                            (mn.IndexOf("Okarun", StringComparison.OrdinalIgnoreCase) >= 0 && mn.IndexOf("Translucent", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                            (mn.IndexOf("sprinter_29", StringComparison.OrdinalIgnoreCase) >= 0 && mn.IndexOf("Translucent", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                            mn.IndexOf("glasses", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            mn.IndexOf("megane", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            mn.IndexOf("lens", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!isOkarunLens) continue;
+
+                        if (mat.HasProperty("_Color"))
+                            mat.SetColor("_Color", new Color(0.88f, 0.95f, 1.0f, 0.22f));
+                        if (mat.HasProperty("_BaseColor"))
+                            mat.SetColor("_BaseColor", new Color(0.88f, 0.95f, 1.0f, 0.22f));
+                        if (mat.HasProperty("_ShadeColor"))
+                            mat.SetColor("_ShadeColor", new Color(0.75f, 0.85f, 0.95f, 0.22f));
+                        if (mat.HasProperty("_BlendMode")) mat.SetFloat("_BlendMode", 2f);
+                        if (mat.HasProperty("_AlphaMode")) mat.SetFloat("_AlphaMode", 2f);
+                        if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", 5f);
+                        if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", 10f);
+                        if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+                        mat.DisableKeyword("_ALPHATEST_ON");
+                        mat.EnableKeyword("_ALPHABLEND_ON");
+                        mat.EnableKeyword("_MTOON_SURFACE_TRANSPARENT");
+                        mat.SetOverrideTag("RenderType", "Transparent");
+                        mat.renderQueue = 3000;
+
+                        // MToon 0.x / 1.0 MatCap additive diagonal glare streak
+                        if (mat.HasProperty("_SphereAdd"))
+                            mat.SetTexture("_SphereAdd", matcap);
+                        if (mat.HasProperty("_MatcapTex"))
+                            mat.SetTexture("_MatcapTex", matcap);
+                        if (mat.HasProperty("_MatcapColor"))
+                            mat.SetColor("_MatcapColor", new Color(0.85f, 0.93f, 1.0f, 1f));
+
+                        // Refresh cached opacity baseline so Opacity slider respects 0.22f lens alpha
+                        origMatAlphas.Remove(mat);
+                    }
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"ApplyGlassesShaderFix error: {ex.Message}"); }
+        }
+
+        private void ApplyWindowAlpha(float alpha01)
+        {
+            try
+            {
+                IntPtr hwnd = GetUnityHwnd();
+                if (hwnd == IntPtr.Zero) return;
+                byte a = (byte)Mathf.Clamp(Mathf.RoundToInt(alpha01 * 255f), 12, 255);
+                long ex = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
+                if ((ex & WS_EX_LAYERED) == 0)
+                    SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_LAYERED));
+                SetLayeredWindowAttributes(hwnd, 0, a, LWA_ALPHA);
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"ApplyWindowAlpha error: {ex.Message}"); }
+        }
+
+        private FlatOpacityCameraEffect flatOpacityEffect;
+
+        private void EnsureFlatOpacityEffect()
+        {
+            var cam = Camera.main;
+            if (cam == null) return;
+            if (flatOpacityEffect == null || flatOpacityEffect.gameObject != cam.gameObject)
+            {
+                flatOpacityEffect = cam.GetComponent<FlatOpacityCameraEffect>() ?? cam.gameObject.AddComponent<FlatOpacityCameraEffect>();
+            }
+        }
+
+        private void ApplyOpacity()
+        {
+            float op = Mathf.Clamp(cfgModelOpacity, 0.05f, 1.0f);
+            ApplyWindowAlpha(1.0f);
+            EnsureFlatOpacityEffect();
+            if (flatOpacityEffect != null)
+                flatOpacityEffect.Opacity = op;
+        }
+
+        private void ApplyOpacityToObject(GameObject root, float op, int mode)
+        {
+            if (root == null) return;
+            try
+            {
+                bool translucent = op < 0.99f && mode != 0;
+                foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null || (!(r is SkinnedMeshRenderer) && !(r is MeshRenderer))) continue;
+                    var mats = r.sharedMaterials;
+                    if (mats == null) continue;
+                    foreach (var mat in mats)
+                    {
+                        if (mat == null) continue;
+                        if (!loggedShaderDiag && mat.shader != null)
+                        {
+                            loggedShaderDiag = true;
+                            DandadanBootstrap.Log($"ShaderDiag: mat={mat.name} shader={mat.shader.name} rq={mat.renderQueue} hasColor={mat.HasProperty("_Color")} hasBase={mat.HasProperty("_BaseColor")} hasBlend={mat.HasProperty("_BlendMode")} hasAlphaMode={mat.HasProperty("_AlphaMode")}");
+                        }
+                        if (!origMatAlphas.TryGetValue(mat, out OrigMatAlpha orig))
+                        {
+                            orig = new OrigMatAlpha
+                            {
+                                ColorA = mat.HasProperty("_Color") ? mat.GetColor("_Color").a : 1f,
+                                BaseColorA = mat.HasProperty("_BaseColor") ? mat.GetColor("_BaseColor").a : 1f,
+                                ShadeA = mat.HasProperty("_ShadeColor") ? mat.GetColor("_ShadeColor").a : 1f,
+                                RenderQueue = mat.renderQueue,
+                                HasBlendMode = mat.HasProperty("_BlendMode"),
+                                BlendMode = mat.HasProperty("_BlendMode") ? mat.GetFloat("_BlendMode") : 0f,
+                                HasAlphaMode = mat.HasProperty("_AlphaMode"),
+                                AlphaMode = mat.HasProperty("_AlphaMode") ? mat.GetFloat("_AlphaMode") : 0f,
+                                SrcBlend = mat.HasProperty("_SrcBlend") ? mat.GetFloat("_SrcBlend") : 1f,
+                                DstBlend = mat.HasProperty("_DstBlend") ? mat.GetFloat("_DstBlend") : 0f,
+                                ZWrite = mat.HasProperty("_ZWrite") ? mat.GetFloat("_ZWrite") : 1f,
+                                WasAlphaBlend = mat.IsKeywordEnabled("_ALPHABLEND_ON"),
+                                WasAlphaTest = mat.IsKeywordEnabled("_ALPHATEST_ON"),
+                                WasMToonTrans = mat.IsKeywordEnabled("_MTOON_SURFACE_TRANSPARENT"),
+                            };
+                            origMatAlphas[mat] = orig;
+                        }
+
+                        if (mat.HasProperty("_Color"))
+                        {
+                            Color c = mat.GetColor("_Color");
+                            c.a = orig.ColorA * op;
+                            mat.SetColor("_Color", c);
+                        }
+                        if (mat.HasProperty("_BaseColor"))
+                        {
+                            Color bc = mat.GetColor("_BaseColor");
+                            bc.a = orig.BaseColorA * op;
+                            mat.SetColor("_BaseColor", bc);
+                        }
+                        if (mat.HasProperty("_ShadeColor"))
+                        {
+                            Color sc = mat.GetColor("_ShadeColor");
+                            sc.a = orig.ShadeA * op;
+                            mat.SetColor("_ShadeColor", sc);
+                        }
+
+                        if (translucent)
+                        {
+                            bool soft3D = (mode == 2);
+                            if (mat.HasProperty("_BlendMode")) mat.SetFloat("_BlendMode", soft3D ? 2f : 3f);
+                            if (mat.HasProperty("_AlphaMode")) mat.SetFloat("_AlphaMode", 2f);
+                            if (mat.HasProperty("_TransparentWithZWrite")) mat.SetFloat("_TransparentWithZWrite", soft3D ? 0f : 1f);
+                            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", 5f);
+                            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", 10f);
+                            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", soft3D ? 0f : 1f);
+                            mat.DisableKeyword("_ALPHATEST_ON");
+                            mat.EnableKeyword("_ALPHABLEND_ON");
+                            mat.EnableKeyword("_MTOON_SURFACE_TRANSPARENT");
+                            mat.SetOverrideTag("RenderType", "Transparent");
+                            mat.renderQueue = soft3D ? 3000 : 2501;
+                        }
+                        else
+                        {
+                            if (orig.HasBlendMode && mat.HasProperty("_BlendMode")) mat.SetFloat("_BlendMode", orig.BlendMode);
+                            if (orig.HasAlphaMode && mat.HasProperty("_AlphaMode")) mat.SetFloat("_AlphaMode", orig.AlphaMode);
+                            if (mat.HasProperty("_TransparentWithZWrite")) mat.SetFloat("_TransparentWithZWrite", 0f);
+                            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", orig.SrcBlend);
+                            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", orig.DstBlend);
+                            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", orig.ZWrite);
+                            if (orig.WasAlphaBlend) mat.EnableKeyword("_ALPHABLEND_ON"); else mat.DisableKeyword("_ALPHABLEND_ON");
+                            if (orig.WasAlphaTest) mat.EnableKeyword("_ALPHATEST_ON"); else mat.DisableKeyword("_ALPHATEST_ON");
+                            if (orig.WasMToonTrans) mat.EnableKeyword("_MTOON_SURFACE_TRANSPARENT"); else mat.DisableKeyword("_MTOON_SURFACE_TRANSPARENT");
+                            mat.SetOverrideTag("RenderType", orig.WasAlphaBlend || orig.WasMToonTrans ? "Transparent" : (orig.WasAlphaTest ? "TransparentCutout" : "Opaque"));
+                            mat.renderQueue = orig.RenderQueue;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"ApplyOpacity error: {ex.Message}"); }
+        }
+
+        private void SwitchAvatarVrm(string fileName)
+        {
+            try
+            {
+                string fullPath = Path.Combine(cfgCompassRoot, "vrm_output", fileName);
+                if (!File.Exists(fullPath)) { statusMessage = $"Missing {fileName}"; return; }
+                var loader = FindFirstObjectByType<VRMLoader>(FindObjectsInactive.Include);
+                if (loader == null) { statusMessage = "VRMLoader not found"; return; }
+                StopMainCustomAnim();
+                mainCompassRunner.ResetCache();
+                lastSwitchedVrmName = fileName;
+                loader.LoadVRM(fullPath);
+                if (cfgAutoHusbando)
+                {
+                    string lower = fileName.ToLowerInvariant();
+                    ApplyHusbandoState(MaleKeywords.Any(k => lower.Contains(k)));
+                }
+                statusMessage = $"Switched to {Path.GetFileNameWithoutExtension(fileName)}";
+            }
+            catch (Exception ex) { statusMessage = $"Switch error: {ex.Message}"; }
+        }
+
+        private void ApplyRimLightToObject(GameObject root)
+        {
+            if (root == null) return;
+            try
+            {
+                Color rimCol = cfgEnableRimLight
+                    ? new Color(cfgRimR * cfgRimIntensity, cfgRimG * cfgRimIntensity, cfgRimB * cfgRimIntensity, 1f)
+                    : Color.black;
+
+                foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null) continue;
+                    var mats = r.sharedMaterials;
+                    if (mats == null) continue;
+                    foreach (var mat in mats)
+                    {
+                        if (mat == null) continue;
+                        if (mat.HasProperty("_RimColor"))
+                            mat.SetColor("_RimColor", rimCol);
+                        if (mat.HasProperty("_RimFresnelPower"))
+                            mat.SetFloat("_RimFresnelPower", Mathf.Max(0.1f, cfgRimSharpness));
+                        if (mat.HasProperty("_RimLift"))
+                            mat.SetFloat("_RimLift", cfgRimReach);
+                        if (mat.HasProperty("_RimLightingMix"))
+                            mat.SetFloat("_RimLightingMix", Mathf.Clamp01(cfgRimLightMix));
+                    }
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"ApplyRimLight error: {ex.Message}"); }
+        }
+
+        private void ApplyColorCorrection()
+        {
+            foreach (var light in FindObjectsByType<Light>(FindObjectsSortMode.None))
+            {
+                if (!originalLightIntensity.ContainsKey(light))
+                    originalLightIntensity[light] = light.intensity;
+                light.intensity = originalLightIntensity[light] * cfgLightMultiplier;
+            }
+
+            var cam = Camera.main;
+            if (cam == null) return;
+            var ppLayer = cam.GetComponent<PostProcessLayer>();
+            if (ppLayer == null) return;
+
+            if (customPPVolume == null)
+            {
+                var volGo = new GameObject("DandadanColorGradingVolume");
+                DontDestroyOnLoad(volGo);
+                int layerMask = ppLayer.volumeLayer.value;
+                for (int i = 0; i < 32; i++)
+                {
+                    if ((layerMask & (1 << i)) != 0) { volGo.layer = i; break; }
+                }
+                customPPVolume = volGo.AddComponent<PostProcessVolume>();
+                customPPVolume.isGlobal = true;
+                customPPVolume.priority = 100f;
+                var profile = ScriptableObject.CreateInstance<PostProcessProfile>();
+                customColorGrading = profile.AddSettings<ColorGrading>();
+                customColorGrading.enabled.Override(true);
+                customColorGrading.gradingMode.Override(GradingMode.HighDefinitionRange);
+                customPPVolume.sharedProfile = profile;
+            }
+
+            customPPVolume.enabled = cfgEnableColorGrading;
+            if (customColorGrading != null)
+            {
+                customColorGrading.postExposure.Override(cfgExposure);
+                customColorGrading.gamma.Override(new Vector4(1f, 1f, 1f, cfgGamma));
+                customColorGrading.contrast.Override(cfgContrast);
+                customColorGrading.saturation.Override(cfgSaturation);
+                customColorGrading.temperature.Override(cfgTemperature);
+                customColorGrading.tint.Override(cfgTint);
+
+                // Authentic Vibrance via satVsSatCurve (boosts muted/mid-low saturation while leaving vivid colors alone)
+                float vNorm = Mathf.Clamp(cfgVibrance / 100f, -1f, 1f);
+                float midY = Mathf.Clamp01(0.5f + vNorm * 0.25f);
+                var curve = new AnimationCurve(
+                    new Keyframe(0.0f, 0.5f),
+                    new Keyframe(0.35f, midY),
+                    new Keyframe(1.0f, 0.5f)
+                );
+                customColorGrading.satVsSatCurve.Override(new Spline(curve, 0.5f, false, new Vector2(0f, 1f)));
+            }
+        }
+
+        private void SetRenderersEnabled(GameObject go, bool enabled)
+        {
+            if (go == null) return;
+            foreach (var r in go.GetComponentsInChildren<Renderer>(true))
+                r.enabled = enabled;
+        }
+
+        private void ToggleHideAvatar()
+        {
+            avatarHidden = !avatarHidden;
+            SetRenderersEnabled(GetCurrentAvatarObject(), !avatarHidden);
+            if (tandemInstance != null)
+                SetRenderersEnabled(tandemInstance.Root, !avatarHidden);
+            statusMessage = avatarHidden ? "Avatar Hidden (Ctrl+Alt+V to show)" : "Avatar Visible";
+        }
+
+        private void ToggleFreezeFrame()
+        {
+            avatarFrozen = !avatarFrozen;
+            ApplyFreezeState();
+            statusMessage = avatarFrozen ? "Frame Frozen (Ctrl+Alt+F to unfreeze)" : "Animation Resumed";
+        }
+
+        private void ApplyFreezeState()
+        {
+            float spd = avatarFrozen ? 0f : 1f;
+            var anim = GetCurrentAvatarAnimator();
+            if (anim != null) anim.speed = spd;
+            if (mainGraphActive && mainGraph.IsValid())
+                mainGraph.GetRootPlayable(0).SetSpeed(spd);
+            if (tandemInstance != null && tandemInstance.Root != null)
+            {
+                var oAnim = tandemInstance.Root.GetComponentInChildren<Animator>();
+                if (oAnim != null) oAnim.speed = spd;
+            }
+            if (tandemGraphActive && tandemGraph.IsValid())
+                tandemGraph.GetRootPlayable(0).SetSpeed(spd);
+            // Also pause VRM SpringBone components while frozen
+            var go = GetCurrentAvatarObject();
+            if (go != null)
+            {
+                foreach (var sb in go.GetComponentsInChildren<MonoBehaviour>(true))
+                {
+                    if (sb != null && sb.GetType().Name.IndexOf("SpringBone", StringComparison.OrdinalIgnoreCase) >= 0)
+                        sb.enabled = !avatarFrozen;
+                }
+            }
+        }
+
+        private void LoadCompassAnimationBundles()
+        {
+            momoCompassPoses.Clear();
+            okarunCompassPoses.Clear();
+            okarunTurboCompassPoses.Clear();
+            LoadPoseFolder(Path.Combine(cfgCompassRoot, "compass_anims", "momo"), "momo", momoCompassPoses);
+            LoadPoseFolder(Path.Combine(cfgCompassRoot, "compass_anims", "okarun"), "okarun", okarunCompassPoses);
+            LoadPoseFolder(Path.Combine(cfgCompassRoot, "compass_anims", "okarun_turbo"), "okarun_turbo", okarunTurboCompassPoses);
+            DandadanBootstrap.Log($"Loaded #COMPASS .cmusc anims: momo={momoCompassPoses.Count}, okarun={okarunCompassPoses.Count}, okarun_turbo={okarunTurboCompassPoses.Count}");
+        }
+
+        private void LoadPoseFolder(string dir, string category, List<CompassPoseClip> target)
+        {
+            if (!Directory.Exists(dir)) return;
+            foreach (var f in Directory.GetFiles(dir, "*.cmusc").OrderBy(x => x))
+            {
+                try
+                {
+                    var clip = CompassPoseClip.Load(f, category);
+                    if (clip != null) target.Add(clip);
+                }
+                catch (Exception ex) { DandadanBootstrap.Log($"Pose load error ({Path.GetFileName(f)}): {ex.Message}"); }
+            }
+        }
+
+        private void PlayCompassPose(CompassPoseClip clip, string optionalWavPattern = null, bool loop = false)
+        {
+            if (clip == null) return;
+            StopMainCustomAnim(false);
+            mainCompassRunner.Play(clip, loop);
+            cfgLastAnimName = clip.Name;
+            cfgLastAnimIsCompass = true;
+            cfgLastAnimOkarun = clip.Category != "momo";
+            cfgLastAnimHold = loop;
+            SaveConfig();
+            statusMessage = loop ? $"Holding #COMPASS: {clip.Name}" : $"Playing #COMPASS: {clip.Name} ({clip.Duration:F1}s)";
+            if (cfgPlayVoiceWithAnim && !string.IsNullOrEmpty(optionalWavPattern))
+                TryPlayWav(optionalWavPattern);
+        }
+
+        private void PlayClipOnMain(AnimationClip clip, string optionalWavPattern = null, bool holdLoop = false)
+        {
+            var anim = GetCurrentAvatarAnimator();
+            if (anim == null || clip == null) { statusMessage = "No active Animator found"; return; }
+            StopMainCustomAnim(false);
+
+            mainGraph = PlayableGraph.Create("CompassMainAnim");
+            mainGraph.SetTimeUpdateMode(DirectorUpdateMode.GameTime);
+            var output = AnimationPlayableOutput.Create(mainGraph, "AnimOut", anim);
+            var playable = AnimationClipPlayable.Create(mainGraph, clip);
+            playable.SetApplyFootIK(false);
+            output.SetSourcePlayable(playable);
+            mainGraph.Play();
+            mainGraphActive = true;
+            manualAnimClipName = clip.name;
+            mainClipRemaining = holdLoop ? float.PositiveInfinity : Mathf.Max(clip.length, 1.0f);
+            cfgLastAnimName = clip.name;
+            cfgLastAnimIsCompass = false;
+            cfgLastAnimHold = holdLoop;
+            SaveConfig();
+            statusMessage = holdLoop ? $"Holding: {clip.name}" : $"Playing: {clip.name} ({clip.length:F1}s)";
+
+            if (cfgPlayVoiceWithAnim && !string.IsNullOrEmpty(optionalWavPattern))
+                TryPlayWav(optionalWavPattern);
+        }
+
+        private void StopMainCustomAnim(bool clearSavedAnim = true)
+        {
+            if (mainGraphActive && mainGraph.IsValid()) mainGraph.Destroy();
+            mainGraphActive = false;
+            mainClipRemaining = 0f;
+            manualAnimClipName = "";
+            mainCompassRunner.Stop();
+            tandemCompassRunner.Stop();
+            if (clearSavedAnim && !string.IsNullOrEmpty(cfgLastAnimName))
+            {
+                cfgLastAnimName = "";
+                SaveConfig();
+            }
+        }
+
+        private void RefreshMateAnimClips(Animator anim)
+        {
+            if (anim == null || anim.runtimeAnimatorController == null) return;
+            if (anim.runtimeAnimatorController == cachedMateCtrl && cachedMateClips.Count > 0) return;
+            cachedMateCtrl = anim.runtimeAnimatorController;
+            cachedMateClips.Clear();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var clips = cachedMateCtrl.animationClips;
+            if (clips != null)
+            {
+                foreach (var c in clips.OrderBy(x => x != null ? x.name : ""))
+                {
+                    if (c != null && !string.IsNullOrEmpty(c.name) && seen.Add(c.name))
+                        cachedMateClips.Add(c);
+                }
+            }
+        }
+
+        private List<AnimationClip> GetFilteredMateClips(int filterTab, bool includeExcluded)
+        {
+            return cachedMateClips.Where(c =>
+            {
+                if (c == null) return false;
+                if (!includeExcluded && ActiveExcludedAnims.Contains(c.name)) return false;
+                string n = c.name;
+                if (filterTab == 0) return n.IndexOf("sit", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("lay", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (filterTab == 1) return n.IndexOf("idle", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("stand", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (filterTab == 2) return n.IndexOf("dance", StringComparison.OrdinalIgnoreCase) >= 0;
+                return true;
+            }).ToList();
+        }
+
+        private void CycleNextAnimation()
+        {
+            if (animFilterTab == 4 && string.IsNullOrEmpty(activeSitClipKey))
+            {
+                var pool = (compassAnimCharOkarun ? okarunCompassPoses : momoCompassPoses)
+                    .Where(c => !ActiveExcludedAnims.Contains(c.Name)).ToList();
+                if (pool.Count == 0) { statusMessage = "No non-excluded #COMPASS anims"; return; }
+                string cur = mainCompassRunner.Active ? mainCompassRunner.ActiveClip.Name : "";
+                int ci = pool.FindIndex(c => string.Equals(c.Name, cur, StringComparison.OrdinalIgnoreCase));
+                var nextPose = pool[(ci + 1) % pool.Count];
+                string wavPat = compassAnimCharOkarun ? "vo_hero_do00_reaction*.wav" : "vo_hero_dm00_reaction*.wav";
+                PlayCompassPose(nextPose, wavPat, manualAnimHold);
+                return;
+            }
+
+            var anim = GetCurrentAvatarAnimator();
+            RefreshMateAnimClips(anim);
+            if (cachedMateClips.Count == 0) { statusMessage = "No animations loaded"; return; }
+
+            int tab = !string.IsNullOrEmpty(activeSitClipKey) ? 0 : animFilterTab;
+            var list = GetFilteredMateClips(tab, false);
+            if (list.Count == 0) list = GetFilteredMateClips(3, false);
+            if (list.Count == 0) { statusMessage = "All animations are excluded!"; return; }
+
+            string curName = mainGraphActive ? manualAnimClipName : "";
+            if (string.IsNullOrEmpty(curName) && anim != null)
+            {
+                var clips = anim.GetCurrentAnimatorClipInfo(0);
+                if (clips != null && clips.Length > 0 && clips[0].clip != null) curName = clips[0].clip.name;
+            }
+            int idx = list.FindIndex(c => string.Equals(c.name, curName, StringComparison.OrdinalIgnoreCase));
+            var next = list[(idx + 1) % list.Count];
+            PlayClipOnMain(next, null, manualAnimHold);
+        }
+
+        private string GetActiveModelKey()
+        {
+            string hint = !string.IsNullOrEmpty(lastSwitchedVrmName) ? Path.GetFileNameWithoutExtension(lastSwitchedVrmName) : "";
+            if (string.IsNullOrEmpty(hint))
+            {
+                var av = GetCurrentAvatarObject();
+                if (av != null)
+                {
+                    foreach (var r in av.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    {
+                        if (r != null && !string.IsNullOrEmpty(r.gameObject.name) &&
+                            (r.gameObject.name.IndexOf("Momo", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             r.gameObject.name.IndexOf("Okarun", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             r.gameObject.name.IndexOf("Turbo", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                            r.gameObject.name.IndexOf("Blink", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            hint = r.gameObject.name;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (string.IsNullOrEmpty(hint))
+            {
+                try
+                {
+                    string settingsFile = Path.Combine(Application.persistentDataPath, "settings.json");
+                    if (File.Exists(settingsFile))
+                    {
+                        string txt = File.ReadAllText(settingsFile);
+                        int idx = txt.IndexOf("\"selectedModelPath\"", StringComparison.OrdinalIgnoreCase);
+                        if (idx >= 0)
+                        {
+                            int q1 = txt.IndexOf('"', idx + 20);
+                            int q2 = q1 >= 0 ? txt.IndexOf('"', q1 + 1) : -1;
+                            if (q1 >= 0 && q2 > q1) hint = Path.GetFileNameWithoutExtension(txt.Substring(q1 + 1, q2 - q1 - 1));
+                        }
+                    }
+                }
+                catch { }
+            }
+            if (string.IsNullOrEmpty(hint)) return "default";
+            var chars = hint.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray();
+            return chars.Length > 0 ? new string(chars) : "default";
+        }
+
+        private float GetSavedSitYOffset(string sitClipKey)
+        {
+            if (string.IsNullOrEmpty(sitClipKey)) return cfgSitYOffset;
+            string mk = GetActiveModelKey();
+            if (cfgPerSitYOffsets.TryGetValue($"{mk}__{sitClipKey}", out float modelVal))
+                return modelVal;
+            // Fallback to Outfit 1 / base pose offset
+            if (cfgPerSitYOffsets.TryGetValue(sitClipKey, out float baseVal))
+                return baseVal;
+            return cfgSitYOffset;
+        }
+
+        private void SetSavedSitYOffset(string sitClipKey, float val)
+        {
+            if (string.IsNullOrEmpty(sitClipKey))
+            {
+                cfgSitYOffset = val;
+                cfgHasSavedSitYOffset = true;
+                return;
+            }
+            string mk = GetActiveModelKey();
+            cfgPerSitYOffsets[$"{mk}__{sitClipKey}"] = val;
+            // If Outfit 1 (_00), also update the base fallback for other outfits
+            if (mk.EndsWith("_00", StringComparison.OrdinalIgnoreCase))
+                cfgPerSitYOffsets[sitClipKey] = val;
+        }
+
+        private float GetSavedSitBone(Dictionary<string, float> dict, string sitClipKey)
+        {
+            if (string.IsNullOrEmpty(sitClipKey)) return 0f;
+            string mk = GetActiveModelKey();
+            if (dict.TryGetValue($"{mk}__{sitClipKey}", out float mv)) return mv;
+            if (dict.TryGetValue(sitClipKey, out float bv)) return bv;
+            return 0f;
+        }
+
+        private void SetSavedSitBone(Dictionary<string, float> dict, string sitClipKey, float val)
+        {
+            if (string.IsNullOrEmpty(sitClipKey)) return;
+            string mk = GetActiveModelKey();
+            dict[$"{mk}__{sitClipKey}"] = val;
+            if (mk.EndsWith("_00", StringComparison.OrdinalIgnoreCase))
+                dict[sitClipKey] = val;
+        }
+
+        private void ApplySitYOffsetDirect(float val)
+        {
+            var sitSlider = GetSitYOffsetSlider();
+            if (sitSlider != null)
+            {
+                if (sitSlider.minValue > -2.0f) sitSlider.minValue = -2.0f;
+                if (sitSlider.maxValue < 2.0f) sitSlider.maxValue = 2.0f;
+                sitSlider.value = val;
+            }
+            foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
+            {
+                if (wh != null) SetField(wh, "windowSitYOffset", val);
+            }
+            liveSitYOffset = val;
+        }
+
+        private void LoadVoiceTranscripts()
+        {
+            voiceTranscripts.Clear();
+            try
+            {
+                string csvPath = Path.Combine(cfgCompassRoot, "dandadan_audio", "voice_transcripts.csv");
+                if (!File.Exists(csvPath)) return;
+                foreach (var raw in File.ReadAllText(csvPath).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (raw.StartsWith("Character,", StringComparison.OrdinalIgnoreCase)) continue;
+                    var cols = ParseCsvLine(raw);
+                    if (cols.Count >= 5 && !string.IsNullOrEmpty(cols[2]) && !string.IsNullOrEmpty(cols[4]))
+                        voiceTranscripts[cols[2].Trim()] = cols[4].Trim();
+                }
+                DandadanBootstrap.Log($"Loaded {voiceTranscripts.Count} EN voice transcripts for speech bubbles");
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"LoadVoiceTranscripts error: {ex.Message}"); }
+        }
+
+        private static List<string> ParseCsvLine(string line)
+        {
+            var res = new List<string>();
+            bool inQ = false;
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '"')
+                {
+                    if (inQ && i + 1 < line.Length && line[i + 1] == '"') { sb.Append('"'); i++; }
+                    else inQ = !inQ;
+                }
+                else if (c == ',' && !inQ) { res.Add(sb.ToString()); sb.Length = 0; }
+                else sb.Append(c);
+            }
+            res.Add(sb.ToString());
+            return res;
+        }
+
+        private void ShowVoiceBubbleForPath(string path, float clipLen)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            string fname = Path.GetFileName(path);
+            if (voiceTranscripts.TryGetValue(fname, out string en) && !string.IsNullOrEmpty(en))
+            {
+                activeSpeechText = en;
+                speechBubbleTimer = Mathf.Max(2.2f, clipLen + 1.5f);
+            }
+            string fl = fname.ToLowerInvariant();
+            if (fl.Contains("taunt") || fl.Contains("error") || fl.Contains("reaction08") || fl.Contains("attack"))
+                activeVoiceMood = BlendShapePreset.Angry;
+            else if (fl.Contains("reaction06") || fl.Contains("rank_down") || fl.Contains("dead") || fl.Contains("damage"))
+                activeVoiceMood = BlendShapePreset.Sorrow;
+            else if (fl.Contains("home_start") || fl.Contains("win") || fl.Contains("medal") || fl.Contains("mission") || fl.Contains("pose"))
+                activeVoiceMood = BlendShapePreset.Joy;
+            else
+                activeVoiceMood = BlendShapePreset.Fun;
+        }
+
+        private void UpdateVoiceExpressions(GameObject currAvatar)
+        {
+            if (currAvatar == null) return;
+            var proxy = currAvatar.GetComponentInChildren<VRMBlendShapeProxy>();
+            if (proxy == null) return;
+
+            bool speaking = voiceSource != null && voiceSource.isPlaying && !cfgMuteModels;
+            if (speaking)
+            {
+                voiceExprActive = true;
+                float t = UnityEngine.Time.time;
+                // Natural speech syllable cadence (A / O / E / brief pauses) while voice is playing
+                float env = Mathf.Sin(t * 16.5f) + 0.55f * Mathf.Sin(t * 27.3f);
+                bool mouthOpen = env > -0.25f;
+                float vowel = Mathf.Sin(t * 7.2f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.A), mouthOpen && vowel > 0.2f ? 1f : 0f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.O), mouthOpen && vowel <= 0.2f && vowel > -0.45f ? 1f : 0f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.E), mouthOpen && vowel <= -0.45f ? 1f : 0f);
+                if (activeVoiceMood != BlendShapePreset.Neutral)
+                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(activeVoiceMood), 1f);
+            }
+            else if (voiceExprActive)
+            {
+                voiceExprActive = false;
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.A), 0f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.O), 0f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.E), 0f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Joy), 0f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Fun), 0f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Angry), 0f);
+                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Sorrow), 0f);
+            }
+        }
+
+        private bool CaptureSessionState()
+        {
+            bool changed = false;
+            try
+            {
+                IntPtr hwnd = GetUnityHwnd();
+                if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
+                {
+                    if (!cfgHasSavedWinPos || wr.Left != cfgSavedWinX || wr.Top != cfgSavedWinY)
+                    {
+                        cfgSavedWinX = wr.Left;
+                        cfgSavedWinY = wr.Top;
+                        cfgHasSavedWinPos = true;
+                        changed = true;
+                    }
+                }
+                var sc = FindFirstObjectByType<AvatarScaleController>(FindObjectsInactive.Include);
+                if (sc != null)
+                {
+                    float curS = 0f;
+                    if (GetField(sc, "targetSize") is float ts && ts > 0.05f) curS = ts;
+                    else if (GetField(sc, "modelRoot") is Transform mr && mr != null && mr.localScale.x > 0.05f) curS = mr.localScale.x;
+                    else if (GetCurrentAvatarObject() != null) curS = GetCurrentAvatarObject().transform.localScale.x;
+                    if (curS > 0.05f && (!cfgHasSavedScale || Mathf.Abs(curS - cfgSavedScale) > 0.005f))
+                    {
+                        cfgSavedScale = curS;
+                        cfgHasSavedScale = true;
+                        changed = true;
+                    }
+                }
+                bool curSit = !string.IsNullOrEmpty(activeSitClipKey);
+                if (curSit != cfgSavedWasSitting || (curSit && !string.Equals(activeSitClipKey, cfgSavedSitClipName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    cfgSavedWasSitting = curSit;
+                    cfgSavedSitClipName = curSit ? activeSitClipKey : "";
+                    changed = true;
+                }
+            }
+            catch { }
+            return changed;
+        }
+
+        private IEnumerator RestoreSessionDelayedCo()
+        {
+            // Wait for avatar to finish spawning
+            float waited = 0f;
+            while (GetCurrentAvatarObject() == null && waited < 6f)
+            {
+                yield return new WaitForSeconds(0.25f);
+                waited += 0.25f;
+            }
+            ApplySavedSessionOnce("pass1");
+            // Re-apply after MateEngineX's own SaveLoadHandler / window init settles
+            yield return new WaitForSeconds(1.8f);
+            ApplySavedSessionOnce("pass2");
+            sessionRestored = true;
+            string cams = string.Join(", ", FindObjectsByType<Camera>(FindObjectsSortMode.None).Select(c => $"{c.name}(d={c.depth},en={c.enabled})"));
+            DandadanBootstrap.Log($"Restored session: win=({cfgSavedWinX},{cfgSavedWinY}) scale={cfgSavedScale:F2} anim={cfgLastAnimName} flatHits={(flatOpacityEffect != null ? flatOpacityEffect.RenderHits : -1)} cams=[{cams}]");
+        }
+
+        private void ApplySavedSessionOnce(string tag)
+        {
+            try
+            {
+                if (cfgHasSavedWinPos)
+                {
+                    IntPtr hwnd = GetUnityHwnd();
+                    if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
+                    {
+                        int w = wr.Right - wr.Left;
+                        int h = wr.Bottom - wr.Top;
+                        if (w > 100 && h > 100)
+                        {
+                            bool ok = MoveWindow(hwnd, cfgSavedWinX, cfgSavedWinY, w, h, true);
+                            GetWindowRect(hwnd, out RECT after);
+                            DandadanBootstrap.Log($"RestoreWin[{tag}]: hwnd=0x{hwnd.ToInt64():X} before=({wr.Left},{wr.Top},{w}x{h}) req=({cfgSavedWinX},{cfgSavedWinY}) ok={ok} after=({after.Left},{after.Top})");
+                        }
+                    }
+                }
+                if (cfgHasSavedScale && cfgSavedScale >= 0.08f)
+                {
+                    UnlockAvatarScaleLimits();
+                    foreach (var sc in FindObjectsByType<AvatarScaleController>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                    {
+                        SetField(sc, "targetSize", cfgSavedScale);
+                        if (GetField(sc, "modelRoot") is Transform mr && mr != null)
+                            mr.localScale = Vector3.one * cfgSavedScale;
+                        var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
+                        if (sl != null) sl.value = cfgSavedScale;
+                    }
+                    var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
+                    if (sliders != null)
+                    {
+                        var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
+                        if (sl != null) sl.value = cfgSavedScale;
+                    }
+                }
+                // Restore sitting state if avatar was sitting before restart
+                if (cfgSavedWasSitting && !mainCompassRunner.Active && !mainGraphActive)
+                {
+                    try
+                    {
+                        var anim = GetCurrentAvatarAnimator();
+                        var wh = FindFirstObjectByType<AvatarWindowHandler>(FindObjectsInactive.Include);
+                        if (wh != null)
+                        {
+                            var mSnap = typeof(AvatarWindowHandler).GetMethod("TrySnap", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            if (mSnap != null && mSnap.GetParameters().Length == 0)
+                                mSnap.Invoke(wh, null);
+                        }
+                        if (anim != null && string.IsNullOrEmpty(GetActiveSitClipKey(anim)))
+                        {
+                            var tb = FindFirstObjectByType<AvatarTaskbarController>(FindObjectsInactive.Include);
+                            if (tb != null && GetField(tb, "IsSitting") is int sitHash)
+                                anim.SetBool(sitHash, true);
+                            if (!string.IsNullOrEmpty(cfgSavedSitClipName))
+                            {
+                                RefreshMateAnimClips(anim);
+                                var sitClip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgSavedSitClipName, StringComparison.OrdinalIgnoreCase));
+                                if (sitClip != null) PlayClipOnMain(sitClip, null, true);
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(cfgSavedSitClipName))
+                            ApplySitYOffsetDirect(GetSavedSitYOffset(cfgSavedSitClipName));
+                    }
+                    catch (Exception sex) { DandadanBootstrap.Log($"RestoreSit error: {sex.Message}"); }
+                }
+
+                // Re-apply visual settings after MateEngineX finishes spawning/initializing the avatar
+                ApplyShadowSettings();
+                ApplyColorCorrection();
+                ApplyRimLight();
+                ApplyGlassesShaderFix();
+                ApplyOpacity();
+                if (cfgAutoAnimMode == 2 && !string.IsNullOrEmpty(cfgLockedAnimName))
+                {
+                    if (!mainCompassRunner.Active && !mainGraphActive)
+                        ApplyLockedAnimation();
+                }
+                else if (!string.IsNullOrEmpty(cfgLastAnimName) && cfgLastAnimHold && !mainCompassRunner.Active && !mainGraphActive)
+                {
+                    if (cfgLastAnimIsCompass)
+                    {
+                        var pool = cfgLastAnimOkarun ? okarunCompassPoses : momoCompassPoses;
+                        var clip = pool.FirstOrDefault(c => string.Equals(c.Name, cfgLastAnimName, StringComparison.OrdinalIgnoreCase));
+                        if (clip != null) PlayCompassPose(clip, null, true);
+                    }
+                    else
+                    {
+                        var anim = GetCurrentAvatarAnimator();
+                        RefreshMateAnimClips(anim);
+                        var clip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgLastAnimName, StringComparison.OrdinalIgnoreCase));
+                        if (clip != null) PlayClipOnMain(clip, null, true);
+                    }
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"ApplySavedSessionOnce error: {ex.Message}"); }
+        }
+
+        private void LockCurrentAnimation()
+        {
+            if (mainCompassRunner.Active && mainCompassRunner.ActiveClip != null)
+            {
+                cfgLockedAnimName = mainCompassRunner.ActiveClip.Name;
+                cfgLockedAnimIsCompass = true;
+                cfgLockedAnimOkarun = mainCompassRunner.ActiveClip.Category != "momo";
+                cfgAutoAnimMode = 2;
+                mainCompassRunner.Loop = true;
+                SaveConfig();
+                statusMessage = $"Locked Single Anim: {cfgLockedAnimName}";
+                return;
+            }
+            if (mainGraphActive && !string.IsNullOrEmpty(manualAnimClipName))
+            {
+                cfgLockedAnimName = manualAnimClipName;
+                cfgLockedAnimIsCompass = false;
+                cfgAutoAnimMode = 2;
+                mainClipRemaining = float.PositiveInfinity;
+                SaveConfig();
+                statusMessage = $"Locked Single Anim: {cfgLockedAnimName}";
+                return;
+            }
+            statusMessage = "Play an animation first, then click Lock This!";
+        }
+
+        private void ApplyLockedAnimation()
+        {
+            if (string.IsNullOrEmpty(cfgLockedAnimName)) return;
+            if (cfgLockedAnimIsCompass)
+            {
+                var pool = cfgLockedAnimOkarun ? okarunCompassPoses : momoCompassPoses;
+                var clip = pool.FirstOrDefault(c => string.Equals(c.Name, cfgLockedAnimName, StringComparison.OrdinalIgnoreCase));
+                if (clip != null) PlayCompassPose(clip, null, true);
+            }
+            else
+            {
+                var anim = GetCurrentAvatarAnimator();
+                RefreshMateAnimClips(anim);
+                var clip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgLockedAnimName, StringComparison.OrdinalIgnoreCase));
+                if (clip != null) PlayClipOnMain(clip, null, true);
+            }
+        }
+
+        private void TryPlayWav(string pattern)
+        {
+            try
+            {
+                string audioDir = Path.Combine(cfgCompassRoot, "dandadan_audio");
+                if (!Directory.Exists(audioDir)) return;
+                var files = Directory.GetFiles(audioDir, pattern);
+                if (files.Length == 0) return;
+                StartCoroutine(PlayWavCo(files[UnityEngine.Random.Range(0, files.Length)]));
+            }
+            catch { }
+        }
+
+        private IEnumerator PlayWavCo(string path)
+        {
+            string uri = "file:///" + path.Replace("\\", "/");
+            using (var req = UnityWebRequestMultimedia.GetAudioClip(uri, AudioType.WAV))
+            {
+                yield return req.SendWebRequest();
+                if (req.result == UnityWebRequest.Result.Success)
+                {
+                    var clip = DownloadHandlerAudioClip.GetContent(req);
+                    if (clip != null && voiceSource != null)
+                    {
+                        voiceSource.pitch = 1.0f;
+                        voiceSource.volume = cfgMuteModels ? 0f : PerceptualGain(cfgModelVolume);
+                        voiceSource.Stop();
+                        voiceSource.clip = clip;
+                        voiceSource.Play();
+                        ShowVoiceBubbleForPath(path, clip.length);
+                    }
+                }
+            }
+        }
+
+        private async void SpawnAndRunTandemCoAnim(int pairIndex = 0)
+        {
+            var mainAvatar = GetCurrentAvatarObject();
+            if (mainAvatar == null) { statusMessage = "Load Momo first!"; return; }
+
+            string okarunVrm = Path.Combine(cfgCompassRoot, "vrm_output",
+                tandemUseTurbo ? "Okarun_Turbo_00.vrm" : "Okarun_Normal_00.vrm");
+            if (!File.Exists(okarunVrm)) { statusMessage = $"Missing {Path.GetFileName(okarunVrm)}"; return; }
+
+            try
+            {
+                if (tandemInstance == null)
+                {
+                    statusMessage = "Loading Okarun tandem partner...";
+                    var bytes = File.ReadAllBytes(okarunVrm);
+                    var parsed = new GlbLowLevelParser(okarunVrm, bytes).Parse();
+                    var vrmData = new VRMData(parsed);
+                    using (var importer = new VRMImporterContext(vrmData))
+                    {
+                        tandemInstance = await importer.LoadAsync(new ImmediateCaller());
+                        tandemInstance.ShowMeshes();
+                    }
+                    tandemCompassRunner.ResetCache();
+                }
+
+                var root = tandemInstance.Root;
+                root.transform.position = mainAvatar.transform.position + mainAvatar.transform.right * tandemOffsetX;
+                root.transform.rotation = mainAvatar.transform.rotation;
+                root.transform.localScale = mainAvatar.transform.localScale;
+                ApplyShadowSettings();
+                ApplyRimLight();
+                ApplyGlassesShaderFix();
+                ApplyOpacity();
+
+                // Two exact frame-synced Momo x Okarun #COMPASS co-animations:
+                // Pair 0 (20.67s, 621f): Momo menu_reaction04_do + Okarun menu_reaction04
+                // Pair 1 (23.37s, 702f): Momo menu_reaction04    + Okarun menu_reaction04_dm
+                CompassPoseClip momoCoop = pairIndex == 0
+                    ? (momoCompassPoses.FirstOrDefault(c => c.Name == "menu_reaction04_do") ?? momoCompassPoses.FirstOrDefault())
+                    : (momoCompassPoses.FirstOrDefault(c => c.Name == "menu_reaction04") ?? momoCompassPoses.FirstOrDefault());
+                CompassPoseClip okarunCoop = pairIndex == 0
+                    ? (okarunCompassPoses.FirstOrDefault(c => c.Name == "menu_reaction04") ?? okarunCompassPoses.FirstOrDefault())
+                    : (okarunCompassPoses.FirstOrDefault(c => c.Name == "menu_reaction04_dm") ?? okarunCompassPoses.FirstOrDefault());
+
+                if (momoCoop != null) PlayCompassPose(momoCoop, "vo_hero_dm00_reaction04*.wav", false);
+                if (okarunCoop != null) tandemCompassRunner.Play(okarunCoop, false);
+                statusMessage = $"Tandem Co-Anim {pairIndex + 1}! {momoCoop?.Name} + {okarunCoop?.Name}";
+            }
+            catch (Exception ex) { statusMessage = $"Tandem error: {ex.Message}"; }
+        }
+
+        private void DespawnTandem()
+        {
+            if (tandemGraphActive && tandemGraph.IsValid()) tandemGraph.Destroy();
+            tandemGraphActive = false;
+            tandemCompassRunner.Stop();
+            tandemCompassRunner.ResetCache();
+            if (tandemInstance != null) { tandemInstance.Dispose(); tandemInstance = null; }
+        }
+
+        private UnityEngine.UI.Slider GetSitYOffsetSlider()
+        {
+            var sliders = FindFirstObjectByType<SettingsHandlerSliders>();
+            return GetField(sliders, "windowSitYOffsetSlider") as UnityEngine.UI.Slider;
+        }
+
+        private UnityEngine.UI.Toggle GetWindowSittingToggle()
+        {
+            var toggles = FindFirstObjectByType<SettingsHandlerToggles>();
+            return GetField(toggles, "enableWindowSittingToggle") as UnityEngine.UI.Toggle;
+        }
+
+        private void CheckAntiCheatAndGames()
+        {
+            try
+            {
+                var extra = cfgExtraGameProcesses.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).Where(s => s.Length > 0);
+                string found = null;
+                foreach (var p in Process.GetProcesses())
+                {
+                    string name;
+                    try { name = p.ProcessName; } catch { continue; }
+                    if (DefaultAntiCheatAndGames.Contains(name) || extra.Any(e => e.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        found = name; break;
+                    }
+                }
+
+                if (found != null)
+                {
+                    activeDetectedGame = found;
+                    var sitToggle = GetWindowSittingToggle();
+                    if (sitToggle != null && sitToggle.isOn)
+                    {
+                        sitToggle.isOn = false;
+                        antiCheatPausedSitting = true;
+                        statusMessage = $"Game Guard ({found}): Window Sitting OFF";
+                    }
+                    if (cfgAutoHideDuringGames && !avatarHidden)
+                    {
+                        ToggleHideAvatar();
+                        antiCheatHidAvatar = true;
+                    }
+                }
+                else
+                {
+                    activeDetectedGame = "";
+                    if (antiCheatPausedSitting)
+                    {
+                        var sitToggle = GetWindowSittingToggle();
+                        if (sitToggle != null) sitToggle.isOn = true;
+                        antiCheatPausedSitting = false;
+                        statusMessage = "Game closed: Window Sitting restored";
+                    }
+                    if (antiCheatHidAvatar && avatarHidden)
+                    {
+                        ToggleHideAvatar();
+                        antiCheatHidAvatar = false;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
+        private void Update()
+        {
+            if (!trayHooked) HookSystemTray();
+
+            // Detect avatar swap cleanly without Harmony
+            var currAvatar = GetCurrentAvatarObject();
+            if (currAvatar != null && currAvatar != lastTrackedAvatar)
+            {
+                lastTrackedAvatar = currAvatar;
+                mainCompassRunner.ResetCache();
+                ApplyShadowSettings();
+                ApplyColorCorrection();
+                ApplyRimLight();
+                ApplyGlassesShaderFix();
+                ApplyOpacity();
+                UnlockAvatarScaleLimits();
+                CheckAutoHusbandoFromSettings();
+                if (avatarHidden) SetRenderersEnabled(currAvatar, false);
+            }
+
+            // Keep menu stationary on desktop even when Unity OS window moves with the avatar
+            IntPtr unityHwnd = GetUnityHwnd();
+            if (unityHwnd != IntPtr.Zero && GetWindowRect(unityHwnd, out RECT curWr))
+            {
+                if (hasPrevWinPos && showWindow && (curWr.Left != prevWinLeft || curWr.Top != prevWinTop))
+                {
+                    float dpiX = (float)Screen.width / Mathf.Max(1, curWr.Right - curWr.Left);
+                    float dpiY = (float)Screen.height / Mathf.Max(1, curWr.Bottom - curWr.Top);
+                    windowRect.x -= (curWr.Left - prevWinLeft) * dpiX;
+                    windowRect.y -= (curWr.Top - prevWinTop) * dpiY;
+                }
+                prevWinLeft = curWr.Left;
+                prevWinTop = curWr.Top;
+                hasPrevWinPos = true;
+            }
+
+            // Decouple menu interaction from VRM dragging/moving
+            bool overMenu = false;
+            if (showWindow)
+            {
+                Vector3 mp = Input.mousePosition;
+                Vector2 guiMouse = new Vector2(mp.x, Screen.height - mp.y);
+                Rect padded = new Rect(windowRect.x - 16, windowRect.y - 16, windowRect.width + 32, windowRect.height + 32);
+                overMenu = padded.Contains(guiMouse) || GUIUtility.hotControl != 0;
+            }
+            SetAvatarDragBlocked(overMenu, currAvatar);
+
+            // Global hotkeys (gated by cfgEnableGlobalHotkeys)
+            if (cfgEnableGlobalHotkeys)
+            {
+                bool ctrlAlt = IsKeyDown(VK_CONTROL) && IsKeyDown(VK_MENU);
+                bool comboM = ctrlAlt && IsKeyDown(VK_M);
+                bool comboH = ctrlAlt && IsKeyDown(VK_V);
+                bool comboF = ctrlAlt && IsKeyDown(VK_F);
+                bool comboN = ctrlAlt && IsKeyDown(VK_N);
+                bool comboR = ctrlAlt && IsKeyDown(VK_R);
+                bool comboA = ctrlAlt && IsKeyDown(VK_A);
+                if (comboM && !prevComboM) showWindow = !showWindow;
+                if (comboH && !prevComboH) ToggleHideAvatar();
+                if (comboF && !prevComboF) ToggleFreezeFrame();
+                if (comboN && !prevComboN) MoveToNextMonitor();
+                if (comboR && !prevComboR) RestartApp();
+                if (comboA && !prevComboA) CycleNextAnimation();
+                prevComboM = comboM;
+                prevComboH = comboH;
+                prevComboF = comboF;
+                prevComboN = comboN;
+                prevComboR = comboR;
+                prevComboA = comboA;
+            }
+            else
+            {
+                prevComboM = prevComboH = prevComboF = prevComboN = prevComboR = prevComboA = false;
+            }
+
+            if (mainGraphActive)
+            {
+                mainClipRemaining -= Time.deltaTime;
+                if (mainClipRemaining <= 0f)
+                {
+                    StopMainCustomAnim();
+                    if (!keepTandemVisible && tandemInstance != null) DespawnTandem();
+                    statusMessage = "Returned to MateEngine idle";
+                }
+            }
+
+            if (tandemInstance != null && tandemInstance.Root != null && currAvatar != null)
+            {
+                tandemInstance.Root.transform.position = currAvatar.transform.position + currAvatar.transform.right * tandemOffsetX;
+                tandemInstance.Root.transform.rotation = currAvatar.transform.rotation;
+                tandemInstance.Root.transform.localScale = currAvatar.transform.localScale;
+            }
+
+            // Speech bubble timer + live voice facial expressions/lip-sync
+            if (speechBubbleTimer > 0f) speechBubbleTimer -= Time.deltaTime;
+            UpdateVoiceExpressions(currAvatar);
+
+            // Periodic session persistence (only after initial restore finishes, every 2s)
+            if (sessionRestored)
+            {
+                sessionSaveTimer += Time.deltaTime;
+                if (sessionSaveTimer >= 2.0f)
+                {
+                    sessionSaveTimer = 0f;
+                    if (CaptureSessionState()) SaveConfig();
+                }
+            }
+
+            // Auto-Play Scheduler: 1 = Pool (Idle <-> Unique), 2 = Single Anim Lock
+            if (cfgAutoAnimMode == 2 && !string.IsNullOrEmpty(cfgLockedAnimName) && !mainCompassRunner.Active && !mainGraphActive && !avatarHidden)
+            {
+                ApplyLockedAnimation();
+            }
+            else if (cfgAutoAnimMode == 1 && !mainGraphActive && !mainCompassRunner.Active && !avatarHidden)
+            {
+                float idleDuration = Mathf.Lerp(180f, 3f, Mathf.Clamp01(cfgNonIdleFreq));
+                poolIdleTimer += Time.deltaTime;
+                if (poolIdleTimer >= idleDuration)
+                {
+                    poolIdleTimer = 0f;
+                    bool male = IsCurrentAvatarMale();
+                    var srcPool = male ? okarunCompassPoses : momoCompassPoses;
+                    var uniquePool = srcPool.Where(c =>
+                        !ActiveExcludedAnims.Contains(c.Name) &&
+                        c.Name.IndexOf("idle", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        c.Name.IndexOf("herogacha00_loop", StringComparison.OrdinalIgnoreCase) < 0).ToList();
+                    if (uniquePool.Count > 1 && !string.IsNullOrEmpty(lastPoolAnimName))
+                        uniquePool = uniquePool.Where(c => !string.Equals(c.Name, lastPoolAnimName, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (uniquePool.Count > 0)
+                    {
+                        var pick = uniquePool[UnityEngine.Random.Range(0, uniquePool.Count)];
+                        lastPoolAnimName = pick.Name;
+                        string wavPat = male ? "vo_hero_do00_reaction*.wav" : "vo_hero_dm00_reaction*.wav";
+                        PlayCompassPose(pick, wavPat, false);
+                    }
+                }
+            }
+
+            if (cfgAntiCheatGuard)
+            {
+                antiCheatCheckTimer += Time.deltaTime;
+                if (antiCheatCheckTimer >= 3.0f)
+                {
+                    antiCheatCheckTimer = 0f;
+                    CheckAntiCheatAndGames();
+                }
+            }
+        }
+
+        private void SetAvatarDragBlocked(bool block, GameObject currAvatar)
+        {
+            if (block)
+            {
+                if (!wasBlockingDrag)
+                {
+                    wasBlockingDrag = true;
+                    pausedDragBehaviours.Clear();
+                    var animCtrl = FindFirstObjectByType<AvatarAnimatorController>();
+                    if (animCtrl != null)
+                    {
+                        var f = typeof(AvatarAnimatorController).GetField("BlockDraggingOverride", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        f?.SetValue(animCtrl, true);
+                    }
+                    foreach (var mb in FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+                    {
+                        if (mb == null || mb == this || !mb.enabled) continue;
+                        string tn = mb.GetType().Name;
+                        if (mb is AvatarScaleController ||
+                            tn.IndexOf("AvatarScale", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            tn.IndexOf("Zoom", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            tn.IndexOf("WindowMove", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            tn.IndexOf("Drag", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            tn.IndexOf("Grab", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            tn.IndexOf("MouseMove", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            mb.enabled = false;
+                            pausedDragBehaviours.Add(mb);
+                        }
+                    }
+                    if (currAvatar != null)
+                    {
+                        lockedAvatarPos = currAvatar.transform.position;
+                        lockedAvatarScale = currAvatar.transform.localScale;
+                        avatarPosLocked = true;
+                    }
+                }
+                if (avatarPosLocked && currAvatar != null)
+                {
+                    currAvatar.transform.position = lockedAvatarPos;
+                    currAvatar.transform.localScale = lockedAvatarScale;
+                }
+            }
+            else if (wasBlockingDrag)
+            {
+                wasBlockingDrag = false;
+                avatarPosLocked = false;
+                var animCtrl = FindFirstObjectByType<AvatarAnimatorController>();
+                if (animCtrl != null)
+                {
+                    var f = typeof(AvatarAnimatorController).GetField("BlockDraggingOverride", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    f?.SetValue(animCtrl, false);
+                }
+                foreach (var b in pausedDragBehaviours)
+                {
+                    if (b != null) b.enabled = true;
+                }
+                pausedDragBehaviours.Clear();
+            }
+        }
+
+        private IntPtr GetUnityHwnd()
+        {
+            try
+            {
+                var tb = FindFirstObjectByType<AvatarTaskbarController>();
+                if (tb != null && GetField(tb, "unityHWND") is IntPtr p && p != IntPtr.Zero) return p;
+                var wh = FindFirstObjectByType<AvatarWindowHandler>();
+                if (wh != null && GetField(wh, "unityHWND") is IntPtr p2 && p2 != IntPtr.Zero) return p2;
+                IntPtr mh = Process.GetCurrentProcess().MainWindowHandle;
+                if (mh != IntPtr.Zero) return mh;
+                return FindWindow("UnityWndClass", null);
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        private string GetActiveSitClipKey(Animator anim)
+        {
+            if (anim == null) return "";
+            try
+            {
+                bool isSitting = false;
+                var wh = FindFirstObjectByType<AvatarWindowHandler>();
+                if (wh != null && GetField(wh, "wasSitting") is bool ws && ws)
+                    isSitting = true;
+                if (!isSitting)
+                {
+                    var tb = FindFirstObjectByType<AvatarTaskbarController>();
+                    if (tb != null && GetField(tb, "IsSitting") is int h && anim.GetBool(h))
+                        isSitting = true;
+                }
+
+                // Also detect sitting directly by active clip name (or manual override clip)
+                string clipName = "";
+                if (mainGraphActive && !string.IsNullOrEmpty(manualAnimClipName))
+                {
+                    clipName = manualAnimClipName;
+                }
+                else
+                {
+                    var clips = anim.GetCurrentAnimatorClipInfo(0);
+                    if (clips != null && clips.Length > 0)
+                    {
+                        foreach (var ci in clips)
+                        {
+                            if (ci.clip != null)
+                            {
+                                clipName = ci.clip.name;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!isSitting && !string.IsNullOrEmpty(clipName) &&
+                    (clipName.IndexOf("sit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     clipName.IndexOf("window_lay", StringComparison.OrdinalIgnoreCase) >= 0))
+                    isSitting = true;
+
+                if (!isSitting) return "";
+
+                if (!string.IsNullOrEmpty(clipName))
+                {
+                    var chars = clipName.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray();
+                    if (chars.Length > 0) return new string(chars);
+                }
+
+                var st = anim.GetCurrentAnimatorStateInfo(0);
+                return $"State_{st.shortNameHash}";
+            }
+            catch { }
+            return "";
+        }
+
+        private bool IsAvatarSittingOrDragging(Animator anim)
+        {
+            if (anim == null) return false;
+            try
+            {
+                if (!string.IsNullOrEmpty(GetActiveSitClipKey(anim))) return true;
+                var ctrl = FindFirstObjectByType<AvatarAnimatorController>();
+                if (ctrl != null)
+                {
+                    object dragHash = GetField(ctrl, "isDraggingParam");
+                    if (dragHash is int dh && anim.GetBool(dh)) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private float GetCurrentMonitorTaskbarPixels()
+        {
+            try
+            {
+                IntPtr hwnd = IntPtr.Zero;
+                var tb = FindFirstObjectByType<AvatarTaskbarController>();
+                if (tb != null && GetField(tb, "unityHWND") is IntPtr p && p != IntPtr.Zero) hwnd = p;
+                if (hwnd == IntPtr.Zero) hwnd = Process.GetCurrentProcess().MainWindowHandle;
+                if (hwnd == IntPtr.Zero) hwnd = FindWindow("UnityWndClass", null);
+                if (hwnd == IntPtr.Zero) return 48f;
+
+                IntPtr hMon = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (GetMonitorInfo(hMon, ref mi))
+                {
+                    int tbHeight = mi.rcMonitor.Bottom - mi.rcWork.Bottom;
+                    if (GetWindowRect(hwnd, out RECT winRect))
+                    {
+                        int winH = Mathf.Max(1, winRect.Bottom - winRect.Top);
+                        int overlap = winRect.Bottom - mi.rcWork.Bottom;
+                        if (overlap > 0)
+                        {
+                            float dpiScale = (float)Screen.height / winH;
+                            return overlap * dpiScale;
+                        }
+                        if (tbHeight > 0)
+                        {
+                            float dpiScale = (float)Screen.height / Mathf.Max(1, mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+                            return tbHeight * dpiScale;
+                        }
+                    }
+                    return tbHeight > 0 ? tbHeight : 0f;
+                }
+            }
+            catch { }
+            return 48f;
+        }
+
+        private void LateUpdate()
+        {
+            if (cfgDisableShadows && cachedShadowRenderers.Count > 0)
+            {
+                for (int i = 0; i < cachedShadowRenderers.Count; i++)
+                {
+                    var sr = cachedShadowRenderers[i];
+                    if (sr != null && sr.enabled) sr.enabled = false;
+                }
+            }
+
+            var currAvatar = GetCurrentAvatarObject();
+            if (currAvatar == null) return;
+
+            var anim = GetCurrentAvatarAnimator();
+
+            // Auto-skip excluded animations if MateEngine's Animator enters one automatically
+            if (!mainGraphActive && ActiveExcludedAnims.Count > 0 && anim != null)
+            {
+                try
+                {
+                    var clips = anim.GetCurrentAnimatorClipInfo(0);
+                    if (clips != null && clips.Length > 0 && clips[0].clip != null && ActiveExcludedAnims.Contains(clips[0].clip.name))
+                    {
+                        RefreshMateAnimClips(anim);
+                        bool isSitClip = clips[0].clip.name.IndexOf("sit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                         clips[0].clip.name.IndexOf("lay", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool isDanceClip = clips[0].clip.name.IndexOf("dance", StringComparison.OrdinalIgnoreCase) >= 0;
+                        int cat = isSitClip ? 0 : (isDanceClip ? 2 : 1);
+                        var allowed = GetFilteredMateClips(cat, false);
+                        if (allowed.Count > 0)
+                            PlayClipOnMain(allowed[UnityEngine.Random.Range(0, allowed.Count)], null, false);
+                    }
+                }
+                catch { }
+            }
+
+            activeSitClipKey = GetActiveSitClipKey(anim);
+            if (!string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase))
+            {
+                lastSitClipKey = activeSitClipKey;
+                if (!string.IsNullOrEmpty(activeSitClipKey))
+                {
+                    float poseOff = GetSavedSitYOffset(activeSitClipKey);
+                    ApplySitYOffsetDirect(poseOff);
+                    sliderTextBufs.Remove("Sit Y-Off");
+                    sliderTextBufs.Remove("Sit Spine");
+                    sliderTextBufs.Remove("Sit L-Leg");
+                    sliderTextBufs.Remove("Sit R-Leg");
+                }
+            }
+            else if (!string.IsNullOrEmpty(activeSitClipKey))
+            {
+                // Keep AvatarWindowHandler.windowSitYOffset continuously synced to this model+pose's value
+                float poseOff = GetSavedSitYOffset(activeSitClipKey);
+                foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
+                {
+                    if (wh != null) SetField(wh, "windowSitYOffset", poseOff);
+                }
+            }
+
+            bool sittingOrDrag = IsAvatarSittingOrDragging(anim);
+            bool shouldSnap = cfgSnapToTaskbarTop && !sittingOrDrag;
+
+            if (!loggedSnapDiag && currAvatar != null)
+            {
+                loggedSnapDiag = true;
+                var fp = currAvatar.GetComponentInParent<FixedPosition>();
+                if (fp == null) fp = FindFirstObjectByType<FixedPosition>();
+                float tbDbg = GetCurrentMonitorTaskbarPixels();
+                DandadanBootstrap.Log($"SnapDiag: avatar={currAvatar.name} parent={(currAvatar.transform.parent != null ? currAvatar.transform.parent.name : "null")} pos={currAvatar.transform.position} scr={Screen.width}x{Screen.height} tbPx={tbDbg:F1} sitOrDrag={sittingOrDrag} fixedPos={(fp != null ? fp.gameObject.name + ":" + GetField(fp, "fixedPosition") : "none")} cfgSnap={cfgSnapToTaskbarTop}");
+            }
+
+            if (shouldSnap)
+            {
+                var cam = Camera.main;
+                if (cam != null)
+                {
+                    float tbPx = GetCurrentMonitorTaskbarPixels();
+                    float depth = Mathf.Abs(currAvatar.transform.position.z - cam.transform.position.z);
+                    Vector3 bottomWorld = cam.ScreenToWorldPoint(new Vector3(Screen.width * 0.5f, 0f, depth));
+                    Vector3 taskbarWorld = cam.ScreenToWorldPoint(new Vector3(Screen.width * 0.5f, tbPx, depth));
+                    float deltaWorldY = taskbarWorld.y - bottomWorld.y;
+
+                    if (!prevSnapApplied || float.IsNaN(origUnsnappedY))
+                    {
+                        origUnsnappedY = currAvatar.transform.position.y;
+                    }
+
+                    float targetY = origUnsnappedY + deltaWorldY + cfgStandYOffset;
+
+                    // Update FixedPosition if it controls this avatar
+                    var fp = currAvatar.GetComponentInParent<FixedPosition>();
+                    if (fp != null && GetField(fp, "fixedPosition") is Vector3 fpVec)
+                    {
+                        fpVec.y = targetY;
+                        SetField(fp, "fixedPosition", fpVec);
+                    }
+
+                    Vector3 pos = currAvatar.transform.position;
+                    pos.y = targetY;
+                    currAvatar.transform.position = pos;
+                    if (avatarPosLocked)
+                        lockedAvatarPos.y = targetY;
+
+                    snapAppliedDeltaY = deltaWorldY + cfgStandYOffset;
+                    prevSnapApplied = true;
+                }
+            }
+            else if (prevSnapApplied)
+            {
+                // Restore cleanly when toggled off
+                if (!cfgSnapToTaskbarTop && !float.IsNaN(origUnsnappedY))
+                {
+                    var fp = currAvatar.GetComponentInParent<FixedPosition>();
+                    if (fp != null && GetField(fp, "fixedPosition") is Vector3 fpVec)
+                    {
+                        fpVec.y = origUnsnappedY;
+                        SetField(fp, "fixedPosition", fpVec);
+                    }
+                    Vector3 pos = currAvatar.transform.position;
+                    pos.y = origUnsnappedY;
+                    currAvatar.transform.position = pos;
+                    if (avatarPosLocked)
+                        lockedAvatarPos.y = origUnsnappedY;
+                }
+                prevSnapApplied = false;
+                snapAppliedDeltaY = 0f;
+                origUnsnappedY = float.NaN;
+            }
+
+            // Step #COMPASS humanoid pose player for main avatar & tandem Okarun
+            if (mainCompassRunner.Active && anim != null)
+            {
+                bool stillPlaying = mainCompassRunner.StepAndApply(anim, Time.deltaTime, avatarFrozen);
+                if (!stillPlaying && !keepTandemVisible && tandemInstance != null)
+                    DespawnTandem();
+            }
+            if (tandemCompassRunner.Active && tandemInstance != null && tandemInstance.Root != null)
+            {
+                var oAnim = tandemInstance.Root.GetComponentInChildren<Animator>();
+                if (oAnim != null)
+                    tandemCompassRunner.StepAndApply(oAnim, Time.deltaTime, avatarFrozen);
+            }
+
+            // Clip bottom strip below taskbar top edge when sitting (so body tucks cleanly behind taskbar)
+            EnsureFlatOpacityEffect();
+            if (flatOpacityEffect != null)
+            {
+                bool isSittingNow = !string.IsNullOrEmpty(activeSitClipKey);
+                flatOpacityEffect.ClipBottomPx = (cfgClipBehindTaskbar && isSittingNow) ? GetCurrentMonitorTaskbarPixels() : 0f;
+            }
+
+            // Per-pose sitting bone tilt adjustments (Spine, LeftUpperLeg, RightUpperLeg)
+            if (!string.IsNullOrEmpty(activeSitClipKey) && anim != null && Camera.main != null)
+            {
+                try
+                {
+                    Vector3 axis = Camera.main.transform.forward;
+                    float spDeg = GetSavedSitBone(cfgPerSitSpine, activeSitClipKey);
+                    float llDeg = GetSavedSitBone(cfgPerSitLLeg, activeSitClipKey);
+                    float rlDeg = GetSavedSitBone(cfgPerSitRLeg, activeSitClipKey);
+                    if (Mathf.Abs(spDeg) > 0.01f)
+                    {
+                        var b = anim.GetBoneTransform(HumanBodyBones.Spine);
+                        if (b != null) b.rotation = Quaternion.AngleAxis(spDeg, axis) * b.rotation;
+                    }
+                    if (Mathf.Abs(llDeg) > 0.01f)
+                    {
+                        var b = anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+                        if (b != null) b.rotation = Quaternion.AngleAxis(llDeg, axis) * b.rotation;
+                    }
+                    if (Mathf.Abs(rlDeg) > 0.01f)
+                    {
+                        var b = anim.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+                        if (b != null) b.rotation = Quaternion.AngleAxis(rlDeg, axis) * b.rotation;
+                    }
+                }
+                catch { }
+            }
+
+            // Foot pitch adjustment (flatten toes/heels while standing)
+            if (Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag)
+            {
+                try
+                {
+                    Transform lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                    Transform rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+                    Quaternion delta = Quaternion.AngleAxis(cfgFootPitch, currAvatar.transform.right);
+                    if (lf != null) lf.rotation = delta * lf.rotation;
+                    if (rf != null) rf.rotation = delta * rf.rotation;
+                }
+                catch { }
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (opaqueBgTex == null)
+            {
+                opaqueBgTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                opaqueBgTex.SetPixel(0, 0, new Color(0.10f, 0.11f, 0.14f, 1.0f));
+                opaqueBgTex.Apply();
+            }
+            if (headerBgTex == null)
+            {
+                headerBgTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                headerBgTex.SetPixel(0, 0, new Color(0.16f, 0.22f, 0.30f, 1.0f));
+                headerBgTex.Apply();
+            }
+
+            DrawSpeechBubble();
+
+            if (!showWindow) return;
+            windowRect.width = 500f;
+            windowRect.height = Mathf.Min(680f, Mathf.Max(340f, Screen.height - 20f));
+            windowRect.x = Mathf.Clamp(windowRect.x, 0f, Mathf.Max(0f, Screen.width - windowRect.width));
+            windowRect.y = Mathf.Clamp(windowRect.y, 0f, Mathf.Max(0f, Screen.height - windowRect.height));
+            GUI.DrawTexture(windowRect, opaqueBgTex);
+            GUI.DrawTexture(new Rect(windowRect.x, windowRect.y, windowRect.width, 36f), headerBgTex);
+            windowRect = GUI.Window(88421, windowRect, DrawWindow, "");
+            windowRect.x = Mathf.Clamp(windowRect.x, 0f, Mathf.Max(0f, Screen.width - windowRect.width));
+            windowRect.y = Mathf.Clamp(windowRect.y, 0f, Mathf.Max(0f, Screen.height - windowRect.height));
+        }
+
+        private void DrawSpeechBubble()
+        {
+            if (!cfgShowSpeechBubble || speechBubbleTimer <= 0f || string.IsNullOrEmpty(activeSpeechText) || avatarHidden)
+                return;
+            var currAvatar = GetCurrentAvatarObject();
+            var cam = Camera.main;
+            if (currAvatar == null || cam == null) return;
+
+            Vector3 anchorWorld = currAvatar.transform.position + Vector3.up * 1.45f;
+            var anim = GetCurrentAvatarAnimator();
+            if (anim != null)
+            {
+                var head = anim.GetBoneTransform(HumanBodyBones.Head);
+                if (head != null) anchorWorld = head.position + Vector3.up * 0.22f;
+            }
+
+            Vector3 sp = cam.WorldToScreenPoint(anchorWorld);
+            if (sp.z <= 0f) return;
+
+            int fSize = Mathf.Clamp(Mathf.RoundToInt(cfgBubbleFontSize), 10, 36);
+            float charW = fSize * 0.54f;
+            float bw = Mathf.Clamp(activeSpeechText.Length * charW + 30f, 150f, 380f);
+            int lines = Mathf.Max(1, Mathf.CeilToInt((activeSpeechText.Length * charW) / Mathf.Max(100f, bw - 24f)));
+            float bh = Mathf.Max(fSize + 20f, lines * (fSize + 5f) + 18f);
+            float bx = Mathf.Clamp(sp.x - bw * 0.5f, 8f, Mathf.Max(8f, Screen.width - bw - 8f));
+            // Positive BubbleYOffset moves UP, negative moves DOWN (toward model)
+            float by = Mathf.Clamp((Screen.height - sp.y) - bh - cfgBubbleYOffset, 8f, Mathf.Max(8f, Screen.height - bh - 12f));
+
+            Rect boxRect = new Rect(bx, by, bw, bh);
+            GUI.DrawTexture(boxRect, opaqueBgTex);
+            GUI.Box(boxRect, "");
+
+            string coreTxt = cfgBubbleBold ? $"<b>{activeSpeechText}</b>" : activeSpeechText;
+            string sizedTxt = $"<size={fSize}>{coreTxt}</size>";
+            Rect textRect = new Rect(bx + 10f, by + 6f, bw - 20f, bh - 12f);
+
+            // Soft multi-tap text shadow with Falloff + Intensity via Rich Text (zero stripped GUIStyle setters!)
+            float sInt = Mathf.Clamp01(cfgBubbleShadowIntensity);
+            float sFall = Mathf.Clamp(cfgBubbleShadowFalloff, 0f, 6f);
+            if (sInt > 0.01f && sFall > 0.05f)
+            {
+                string outerHex = Mathf.Clamp(Mathf.RoundToInt(sInt * 0.38f * 255f), 0, 255).ToString("X2");
+                string innerHex = Mathf.Clamp(Mathf.RoundToInt(sInt * 0.80f * 255f), 0, 255).ToString("X2");
+                string outerTxt = $"<color=#000000{outerHex}>{sizedTxt}</color>";
+                string innerTxt = $"<color=#000000{innerHex}>{sizedTxt}</color>";
+
+                GUI.Label(new Rect(textRect.x + sFall, textRect.y + sFall, textRect.width, textRect.height), outerTxt);
+                GUI.Label(new Rect(textRect.x - sFall * 0.5f, textRect.y + sFall, textRect.width, textRect.height), outerTxt);
+                GUI.Label(new Rect(textRect.x + sFall, textRect.y - sFall * 0.5f, textRect.width, textRect.height), outerTxt);
+                GUI.Label(new Rect(textRect.x + sFall * 0.5f, textRect.y + sFall * 0.5f, textRect.width, textRect.height), innerTxt);
+            }
+
+            GUI.Label(textRect, $"<color=#FFFFFFFF>{sizedTxt}</color>");
+        }
+
+        private static void DrawSectionHeader(string title, string hexColor)
+        {
+            GUILayout.Label($"<color={hexColor}><b>  {title}</b></color>");
+        }
+
+        private bool DrawTabButton(string label, int tabId, Color activeTint)
+        {
+            Color prev = GUI.backgroundColor;
+            GUI.backgroundColor = (activeTab == tabId) ? activeTint : new Color(0.28f, 0.31f, 0.38f, 1f);
+            bool clicked = GUILayout.Button(activeTab == tabId ? $"<b>{label}</b>" : label, GUILayout.Height(26));
+            GUI.backgroundColor = prev;
+            if (clicked) activeTab = tabId;
+            return clicked;
+        }
+
+        private void DrawWindow(int id)
+        {
+            // Thick 36px grabbable title bar
+            GUI.Label(new Rect(12, 8, windowRect.width - 60, 24), "<size=14><color=#38BDF8><b>DANDADAN</b></color> <color=#E2E8F0><b>Mate Controls</b></color> <color=#94A3B8>(Ctrl+Alt+M)</color></size>");
+            Color prevClose = GUI.backgroundColor;
+            GUI.backgroundColor = new Color(0.85f, 0.30f, 0.35f, 1f);
+            if (GUI.Button(new Rect(windowRect.width - 32, 6, 24, 24), new GUIContent("X"), GUI.skin.button)) showWindow = false;
+            GUI.backgroundColor = prevClose;
+
+            GUILayout.Space(22);
+
+            GUILayout.BeginHorizontal();
+            DrawTabButton("Visuals", 0, new Color(0.22f, 0.74f, 0.97f, 1f));
+            DrawTabButton("Models", 4, new Color(0.96f, 0.45f, 0.71f, 1f));
+            DrawTabButton("Audio", 1, new Color(0.20f, 0.83f, 0.60f, 1f));
+            DrawTabButton("Anims", 2, new Color(0.75f, 0.52f, 0.99f, 1f));
+            DrawTabButton("Hotkeys", 3, new Color(0.98f, 0.75f, 0.14f, 1f));
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(6);
+
+            if (activeTab == 0)
+            {
+                visualsScroll = GUILayout.BeginScrollView(visualsScroll, GUILayout.Height(555));
+
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("DISPLAY & QUICK ACTIONS", "#5EEAD4");
+                bool newShadows = GUILayout.Toggle(cfgDisableShadows, " Disable Cast & Floor Shadows (keeps Ultra AA)");
+                if (newShadows != cfgDisableShadows) { cfgDisableShadows = newShadows; ApplyShadowSettings(); SaveConfig(); }
+
+                bool newHusbando = GUILayout.Toggle(cfgAutoHusbando, " Auto-Husbando for Male Characters");
+                if (newHusbando != cfgAutoHusbando) { cfgAutoHusbando = newHusbando; if (newHusbando) CheckAutoHusbandoFromSettings(); SaveConfig(); }
+
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(avatarHidden ? "Show (Ctrl+Alt+V)" : "Hide (Ctrl+Alt+V)")) ToggleHideAvatar();
+                if (GUILayout.Button(avatarFrozen ? "Unfreeze (Ctrl+Alt+F)" : "Freeze (Ctrl+Alt+F)")) ToggleFreezeFrame();
+                if (GUILayout.Button("Next Mon", GUILayout.Width(86))) MoveToNextMonitor();
+                GUILayout.EndHorizontal();
+                if (DrawSlider("Opacity", ref cfgModelOpacity, 0.05f, 1.0f, 1.0f))
+                {
+                    ApplyOpacity();
+                    SaveConfig();
+                }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("SITTING & TASKBAR ALIGNMENT", "#38BDF8");
+                var sitSlider = GetSitYOffsetSlider();
+                if (sitSlider != null)
+                {
+                    if (sitSlider.minValue > -2.0f) sitSlider.minValue = -2.0f;
+                    if (sitSlider.maxValue < 2.0f) sitSlider.maxValue = 2.0f;
+                    if (!sitOffsetInitialized) { liveSitYOffset = cfgHasSavedSitYOffset ? cfgSitYOffset : sitSlider.value; sitOffsetInitialized = true; }
+                    bool hasSitPose = !string.IsNullOrEmpty(activeSitClipKey);
+                    GUILayout.Label(hasSitPose
+                        ? $"<color=#BAE6FD>Active: <b>{GetActiveModelKey()}</b> / <b>{activeSitClipKey}</b></color>"
+                        : "<color=#94A3B8>Sit Pose: None (editing default fallback)</color>");
+                    float sitVal = GetSavedSitYOffset(activeSitClipKey);
+                    if (DrawSlider("Sit Y-Off", ref sitVal, -0.5f, 0.5f, 0f))
+                    {
+                        ApplySitYOffsetDirect(sitVal);
+                        SetSavedSitYOffset(activeSitClipKey, sitVal);
+                        SaveConfig();
+                    }
+                    if (hasSitPose)
+                    {
+                        float spV = GetSavedSitBone(cfgPerSitSpine, activeSitClipKey);
+                        if (DrawSlider("Sit Spine", ref spV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitSpine, activeSitClipKey, spV); SaveConfig(); }
+                        float llV = GetSavedSitBone(cfgPerSitLLeg, activeSitClipKey);
+                        if (DrawSlider("Sit L-Leg", ref llV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitLLeg, activeSitClipKey, llV); SaveConfig(); }
+                        float rlV = GetSavedSitBone(cfgPerSitRLeg, activeSitClipKey);
+                        if (DrawSlider("Sit R-Leg", ref rlV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitRLeg, activeSitClipKey, rlV); SaveConfig(); }
+                    }
+                }
+                bool newClipTb = GUILayout.Toggle(cfgClipBehindTaskbar, " Clip Sitting Model Behind Taskbar");
+                if (newClipTb != cfgClipBehindTaskbar) { cfgClipBehindTaskbar = newClipTb; SaveConfig(); }
+
+                bool newSnap = GUILayout.Toggle(cfgSnapToTaskbarTop, " Snap Standing to Taskbar Top (outside sitting)");
+                if (newSnap != cfgSnapToTaskbarTop) { cfgSnapToTaskbarTop = newSnap; SaveConfig(); }
+                if (cfgSnapToTaskbarTop)
+                {
+                    if (DrawSlider("Stand Y-Off", ref cfgStandYOffset, -0.5f, 0.5f, 0f))
+                        SaveConfig();
+                }
+                if (DrawSlider("Foot Pitch", ref cfgFootPitch, -30f, 30f, 0f))
+                    SaveConfig();
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("COLOR CORRECTION", "#FBBF24");
+                bool newCC = GUILayout.Toggle(cfgEnableColorGrading, " Enable Color Grading");
+                if (newCC != cfgEnableColorGrading) { cfgEnableColorGrading = newCC; ApplyColorCorrection(); SaveConfig(); }
+
+                if (DrawSlider("Exposure", ref cfgExposure, -2f, 2f, 0f) |
+                    DrawSlider("Gamma", ref cfgGamma, -1f, 1f, 0f) |
+                    DrawSlider("Contrast", ref cfgContrast, -50f, 50f, 0f) |
+                    DrawSlider("Saturation", ref cfgSaturation, -100f, 100f, 0f) |
+                    DrawSlider("Vibrance", ref cfgVibrance, -100f, 100f, 0f) |
+                    DrawSlider("Temperature", ref cfgTemperature, -50f, 50f, 0f) |
+                    DrawSlider("Tint", ref cfgTint, -50f, 50f, 0f) |
+                    DrawSlider("Light Mult", ref cfgLightMultiplier, 0f, 2.5f, 1f))
+                {
+                    ApplyColorCorrection();
+                    SaveConfig();
+                }
+                if (GUILayout.Button("Reset Color Correction"))
+                {
+                    cfgExposure = 0f; cfgGamma = 0f; cfgContrast = 0f; cfgSaturation = 0f;
+                    cfgVibrance = 0f; cfgTemperature = 0f; cfgTint = 0f; cfgLightMultiplier = 1f;
+                    sliderTextBufs.Clear();
+                    ApplyColorCorrection();
+                    SaveConfig();
+                }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("RIM LIGHT (MTOON)", "#C084FC");
+                bool newRim = GUILayout.Toggle(cfgEnableRimLight, " Enable Rim Light");
+                if (newRim != cfgEnableRimLight) { cfgEnableRimLight = newRim; ApplyRimLight(); SaveConfig(); }
+
+                if (DrawSlider("Rim Intens", ref cfgRimIntensity, 0f, 3f, 0.8f) |
+                    DrawSlider("Rim Reach", ref cfgRimReach, -0.5f, 1.0f, 0.15f) |
+                    DrawSlider("Rim Sharp", ref cfgRimSharpness, 0.5f, 12f, 4.0f) |
+                    DrawSlider("Rim LitMix", ref cfgRimLightMix, 0f, 1f, 0.5f) |
+                    DrawSlider("Rim Red", ref cfgRimR, 0f, 1f, 1f) |
+                    DrawSlider("Rim Green", ref cfgRimG, 0f, 1f, 1f) |
+                    DrawSlider("Rim Blue", ref cfgRimB, 0f, 1f, 1f))
+                {
+                    ApplyRimLight();
+                    SaveConfig();
+                }
+                if (GUILayout.Button("Reset Rim Light"))
+                {
+                    cfgRimIntensity = 0.8f; cfgRimReach = 0.15f; cfgRimSharpness = 4.0f;
+                    cfgRimLightMix = 0.5f; cfgRimR = 1f; cfgRimG = 1f; cfgRimB = 1f;
+                    sliderTextBufs.Clear();
+                    ApplyRimLight();
+                    SaveConfig();
+                }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("ANTI-CHEAT & GAME GUARD", "#FB7185");
+                bool newAC = GUILayout.Toggle(cfgAntiCheatGuard, " Anti-Cheat Guard (auto-disable Window Sitting)");
+                if (newAC != cfgAntiCheatGuard) { cfgAntiCheatGuard = newAC; SaveConfig(); }
+                bool newAH = GUILayout.Toggle(cfgAutoHideDuringGames, " Also Auto-Hide During Games");
+                if (newAH != cfgAutoHideDuringGames) { cfgAutoHideDuringGames = newAH; SaveConfig(); }
+                if (!string.IsNullOrEmpty(activeDetectedGame))
+                    GUILayout.Label($"<color=#FDA4AF>  Active game/AC detected: {activeDetectedGame}</color>");
+                GUILayout.EndVertical();
+
+                GUILayout.EndScrollView();
+            }
+            else if (activeTab == 1)
+            {
+                audioScroll = GUILayout.BeginScrollView(audioScroll, GUILayout.Height(555));
+
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("MODEL AUDIO", "#60A5FA");
+                bool newMuteModels = GUILayout.Toggle(cfgMuteModels, " Mute Model(s) Voice & Sounds");
+                if (newMuteModels != cfgMuteModels) { cfgMuteModels = newMuteModels; ApplyAudioSettings(); SaveConfig(); }
+                if (DrawSlider("Model Volume", ref cfgModelVolume, 0f, 1.0f, 0.45f))
+                {
+                    ApplyAudioSettings();
+                    SaveConfig();
+                }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("SPEECH BUBBLE & EXPRESSIONS", "#F472B6");
+                GUILayout.BeginHorizontal();
+                bool newBubble = GUILayout.Toggle(cfgShowSpeechBubble, " Show EN Bubble + Expressions");
+                if (newBubble != cfgShowSpeechBubble) { cfgShowSpeechBubble = newBubble; SaveConfig(); }
+                if (GUILayout.Button("Preview", GUILayout.Width(76)))
+                {
+                    activeSpeechText = "Hey you! Ever seen an alien? 'Cause I have!";
+                    speechBubbleTimer = 8.0f;
+                }
+                GUILayout.EndHorizontal();
+
+                if (DrawSlider("Bubble Y-Off", ref cfgBubbleYOffset, -300f, 300f, -40f) |
+                    DrawSlider("Font Size", ref cfgBubbleFontSize, 10f, 36f, 15f) |
+                    DrawSlider("Shadow Intens", ref cfgBubbleShadowIntensity, 0f, 1f, 0.75f) |
+                    DrawSlider("Shadow Falloff", ref cfgBubbleShadowFalloff, 0f, 6f, 2f))
+                {
+                    if (speechBubbleTimer < 3f)
+                    {
+                        if (string.IsNullOrEmpty(activeSpeechText)) activeSpeechText = "Hey you! Ever seen an alien? 'Cause I have!";
+                        speechBubbleTimer = 4.0f;
+                    }
+                    SaveConfig();
+                }
+                bool newBold = GUILayout.Toggle(cfgBubbleBold, " Bold Text (Heavy Line Weight)");
+                if (newBold != cfgBubbleBold) { cfgBubbleBold = newBold; SaveConfig(); }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader($"STARTUP SOUND (Active: {GetActiveCharacterKey()})", "#34D399");
+                bool newMuteStart = GUILayout.Toggle(cfgMuteStartupSound, " Mute Startup Sound");
+                if (newMuteStart != cfgMuteStartupSound) { cfgMuteStartupSound = newMuteStart; ApplyAudioSettings(); SaveConfig(); }
+
+                if (DrawSlider("Startup Vol", ref cfgStartupVolume, 0f, 1.0f, 0.40f))
+                {
+                    ApplyAudioSettings();
+                    SaveConfig();
+                }
+
+                bool newNoPitch = GUILayout.Toggle(cfgDisableStartupPitchVar, " Disable Startup Tone/Pitch Variation (lock 1.0x)");
+                if (newNoPitch != cfgDisableStartupPitchVar) { cfgDisableStartupPitchVar = newNoPitch; ApplyAudioSettings(); SaveConfig(); }
+
+                GUILayout.Space(4);
+                DrawStartupAudioRow("Momo", "#F472B6", ref cfgStartupAudioMomo, "vo_hero_dm00_*.wav");
+                DrawStartupAudioRow("Okarun", "#818CF8", ref cfgStartupAudioOkarun, "vo_hero_do00_*.wav");
+                DrawStartupAudioRow("Turbo", "#F87171", ref cfgStartupAudioTurbo, "vo_hero_do00_*.wav");
+
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Save Paths")) { ApplyAudioSettings(); SaveConfig(); statusMessage = "Saved per-character startup audio"; }
+                if (GUILayout.Button("Test Active")) { TestStartupSound(); }
+                if (GUILayout.Button("Reset Defaults"))
+                {
+                    cfgStartupAudioMomo = Path.Combine(cfgCompassRoot, "dandadan_audio", "vo_hero_dm00_home_start01.wav");
+                    cfgStartupAudioOkarun = Path.Combine(cfgCompassRoot, "dandadan_audio", "vo_hero_do00_home_start01.wav");
+                    cfgStartupAudioTurbo = Path.Combine(cfgCompassRoot, "dandadan_audio", "vo_hero_do00_taunt01.wav");
+                    ApplyAudioSettings(); SaveConfig(); statusMessage = "Reset startup audio to #COMPASS defaults";
+                }
+                GUILayout.EndHorizontal();
+
+                GUILayout.Space(4);
+                GUILayout.Label("<color=#94A3B8>Turbo Okarun Quick Presets:</color>");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Bummer (taunt01)"))
+                {
+                    cfgStartupAudioTurbo = Path.Combine(cfgCompassRoot, "dandadan_audio", "vo_hero_do00_taunt01.wav");
+                    ApplyAudioSettings(); SaveConfig(); TestStartupSound(cfgStartupAudioTurbo);
+                }
+                if (GUILayout.Button("Go Home (start02)"))
+                {
+                    cfgStartupAudioTurbo = Path.Combine(cfgCompassRoot, "dandadan_audio", "vo_hero_do00_game_start02.wav");
+                    ApplyAudioSettings(); SaveConfig(); TestStartupSound(cfgStartupAudioTurbo);
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.EndVertical();
+
+                GUILayout.EndScrollView();
+            }
+            else if (activeTab == 4)
+            {
+                modelsScroll = GUILayout.BeginScrollView(modelsScroll, GUILayout.Height(555));
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("QUICK COSTUME & CHARACTER SWITCH", "#F472B6");
+                GUILayout.Label("<color=#F9A8D4><b>Momo Ayase</b></color>");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Outfit 1")) SwitchAvatarVrm("Momo_Ayase_00.vrm");
+                if (GUILayout.Button("Outfit 2")) SwitchAvatarVrm("Momo_Ayase_01.vrm");
+                if (GUILayout.Button("Outfit 3")) SwitchAvatarVrm("Momo_Ayase_02.vrm");
+                if (GUILayout.Button("All+Hands")) SwitchAvatarVrm("Momo_Ayase_AllOutfits.vrm");
+                GUILayout.EndHorizontal();
+
+                GUILayout.Space(4);
+                GUILayout.Label("<color=#A5B4FC><b>Okarun (Normal)</b></color>");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Outfit 1")) SwitchAvatarVrm("Okarun_Normal_00.vrm");
+                if (GUILayout.Button("Outfit 2")) SwitchAvatarVrm("Okarun_Normal_01.vrm");
+                if (GUILayout.Button("Outfit 3")) SwitchAvatarVrm("Okarun_Normal_02.vrm");
+                GUILayout.EndHorizontal();
+
+                GUILayout.Space(4);
+                GUILayout.Label("<color=#FCA5A5><b>Okarun (Turbo Granny Transformed)</b></color>");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Turbo 1")) SwitchAvatarVrm("Okarun_Turbo_00.vrm");
+                if (GUILayout.Button("Turbo 2")) SwitchAvatarVrm("Okarun_Turbo_01.vrm");
+                if (GUILayout.Button("Turbo 3")) SwitchAvatarVrm("Okarun_Turbo_02.vrm");
+                if (GUILayout.Button("All Forms")) SwitchAvatarVrm("Okarun_AllForms.vrm");
+                GUILayout.EndHorizontal();
+
+                GUILayout.Space(4);
+                GUILayout.Label("<color=#FDE68A><b>Turbo Granny & Others</b></color>");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Turbo Granny Bugdoll")) SwitchAvatarVrm("TurboGranny_Bugdoll.vrm");
+                string catVrm = Path.Combine(cfgCompassRoot, "vrm_output", "TurboGranny_Cat.vrm");
+                if (File.Exists(catVrm) && GUILayout.Button("Turbo Granny Cat")) SwitchAvatarVrm("TurboGranny_Cat.vrm");
+                GUILayout.EndHorizontal();
+                GUILayout.EndVertical();
+
+                GUILayout.Space(6);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("ACTIVE MODEL MESH / ACCESSORY TOGGLES", "#5EEAD4");
+                var currAv = GetCurrentAvatarObject();
+                if (currAv != null)
+                {
+                    var rends = currAv.GetComponentsInChildren<Renderer>(true)
+                        .Where(r => r != null && (r is SkinnedMeshRenderer || r is MeshRenderer) &&
+                                    r.gameObject.name.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                    r.gameObject.name.IndexOf("particle", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                    r.gameObject.name.IndexOf("flare", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                    !r.gameObject.name.StartsWith("eff_", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label($"Meshes ({rends.Count}):");
+                    if (GUILayout.Button("Show All", GUILayout.Width(80)))
+                    {
+                        foreach (var r in rends) r.enabled = true;
+                    }
+                    GUILayout.EndHorizontal();
+
+                    foreach (var r in rends)
+                    {
+                        bool vis = GUILayout.Toggle(r.enabled, " " + r.gameObject.name);
+                        if (vis != r.enabled) r.enabled = vis;
+                    }
+                }
+                else
+                {
+                    GUILayout.Label("No active avatar loaded.");
+                }
+                GUILayout.EndVertical();
+                GUILayout.EndScrollView();
+            }
+            else if (activeTab == 2)
+            {
+                var anim = GetCurrentAvatarAnimator();
+                RefreshMateAnimClips(anim);
+
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Toggle(animFilterTab == 4, "#COMPASS", "Button")) animFilterTab = 4;
+                if (GUILayout.Toggle(animFilterTab == 0, "Sit", "Button")) animFilterTab = 0;
+                if (GUILayout.Toggle(animFilterTab == 1, "Idle", "Button")) animFilterTab = 1;
+                if (GUILayout.Toggle(animFilterTab == 2, "Dance", "Button")) animFilterTab = 2;
+                if (GUILayout.Toggle(animFilterTab == 3, "All", "Button")) animFilterTab = 3;
+                GUILayout.EndHorizontal();
+
+                GUILayout.BeginHorizontal();
+                manualAnimHold = GUILayout.Toggle(manualAnimHold, " Hold / Loop");
+                if (GUILayout.Button("Cycle (Ctrl+Alt+A)", GUILayout.Width(130))) CycleNextAnimation();
+                if (GUILayout.Button("Stop / Auto", GUILayout.Width(85))) StopMainCustomAnim();
+                GUILayout.EndHorizontal();
+
+                var activeExcl = ActiveExcludedAnims;
+                if (activeExcl.Count > 0)
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label($"Excluded ({(IsCurrentAvatarMale() ? "Male" : "Female")}): {activeExcl.Count} (click X)");
+                    if (GUILayout.Button("Clear", GUILayout.Width(55))) { activeExcl.Clear(); SaveConfig(); }
+                    GUILayout.EndHorizontal();
+                }
+
+                if (animFilterTab == 4)
+                {
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Toggle(!compassAnimCharOkarun, $"Momo ({momoCompassPoses.Count})", "Button")) compassAnimCharOkarun = false;
+                    if (GUILayout.Toggle(compassAnimCharOkarun, $"Okarun ({okarunCompassPoses.Count})", "Button")) compassAnimCharOkarun = true;
+                    GUILayout.EndHorizontal();
+
+                    var pool = compassAnimCharOkarun ? okarunCompassPoses : momoCompassPoses;
+                    string wavPat = compassAnimCharOkarun ? "vo_hero_do00_reaction*.wav" : "vo_hero_dm00_reaction*.wav";
+
+                    animScroll = GUILayout.BeginScrollView(animScroll, GUILayout.Height(195));
+                    int cols = 2;
+                    for (int i = 0; i < pool.Count; i += cols)
+                    {
+                        GUILayout.BeginHorizontal();
+                        for (int j = 0; j < cols; j++)
+                        {
+                            if (i + j < pool.Count)
+                            {
+                                var clip = pool[i + j];
+                                bool isCur = mainCompassRunner.Active && mainCompassRunner.ActiveClip == clip;
+                                bool isExcl = activeExcl.Contains(clip.Name);
+                                string btnTxt = (isExcl ? "[X] " : (isCur ? "* " : "")) + clip.Name;
+                                if (GUILayout.Button(btnTxt, GUILayout.Width(190)))
+                                    PlayCompassPose(clip, wavPat, manualAnimHold);
+                                if (GUILayout.Button(isExcl ? "+" : "X", GUILayout.Width(24)))
+                                {
+                                    if (isExcl) activeExcl.Remove(clip.Name);
+                                    else activeExcl.Add(clip.Name);
+                                    SaveConfig();
+                                }
+                            }
+                            else GUILayout.FlexibleSpace();
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                    GUILayout.EndScrollView();
+
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("Auto Mode:", GUILayout.Width(72));
+                    if (GUILayout.Button(cfgAutoAnimMode == 0 ? "[Off]" : "Off")) { cfgAutoAnimMode = 0; SaveConfig(); }
+                    if (GUILayout.Button(cfgAutoAnimMode == 1 ? "[Pool]" : "Pool")) { cfgAutoAnimMode = 1; poolIdleTimer = 0f; StopMainCustomAnim(); SaveConfig(); }
+                    if (GUILayout.Button(cfgAutoAnimMode == 2 ? "[Single]" : "Single")) { cfgAutoAnimMode = 2; ApplyLockedAnimation(); SaveConfig(); }
+                    if (GUILayout.Button("Lock This", GUILayout.Width(72))) LockCurrentAnimation();
+                    GUILayout.EndHorizontal();
+
+                    GUILayout.BeginHorizontal();
+                    bool newVo = GUILayout.Toggle(cfgPlayVoiceWithAnim, " JP Voice + EN Bubble");
+                    if (newVo != cfgPlayVoiceWithAnim) { cfgPlayVoiceWithAnim = newVo; SaveConfig(); }
+                    if (cfgAutoAnimMode == 2 && !string.IsNullOrEmpty(cfgLockedAnimName))
+                        GUILayout.Label($"Locked: {cfgLockedAnimName}");
+                    GUILayout.EndHorizontal();
+
+                    if (cfgAutoAnimMode == 1)
+                    {
+                        if (DrawSlider("Non-Idle Freq", ref cfgNonIdleFreq, 0f, 1f, 0.5f))
+                            SaveConfig();
+                        float estIdle = Mathf.Lerp(180f, 3f, Mathf.Clamp01(cfgNonIdleFreq));
+                        GUILayout.Label($"  Idle ~{estIdle:F0}s -> Unique Pool Anim (use X/+ above to edit pool)");
+                    }
+                }
+                else
+                {
+                    var filtered = GetFilteredMateClips(animFilterTab, true);
+                    animScroll = GUILayout.BeginScrollView(animScroll, GUILayout.Height(215));
+                    int cols = 2;
+                    for (int i = 0; i < filtered.Count; i += cols)
+                    {
+                        GUILayout.BeginHorizontal();
+                        for (int j = 0; j < cols; j++)
+                        {
+                            if (i + j < filtered.Count)
+                            {
+                                var clip = filtered[i + j];
+                                bool isCur = mainGraphActive && string.Equals(manualAnimClipName, clip.name, StringComparison.OrdinalIgnoreCase);
+                                bool isExcl = activeExcl.Contains(clip.name);
+                                string btnTxt = (isExcl ? "[X] " : (isCur ? "* " : "")) + clip.name;
+                                if (GUILayout.Button(btnTxt, GUILayout.Width(190)))
+                                    PlayClipOnMain(clip, null, manualAnimHold);
+                                if (GUILayout.Button(isExcl ? "+" : "X", GUILayout.Width(24)))
+                                {
+                                    if (isExcl) activeExcl.Remove(clip.name);
+                                    else activeExcl.Add(clip.name);
+                                    SaveConfig();
+                                }
+                            }
+                            else GUILayout.FlexibleSpace();
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                    GUILayout.EndScrollView();
+
+                    // Quick live Sit Y-Off calibration right under the grid
+                    bool hasSitPoseA = !string.IsNullOrEmpty(activeSitClipKey);
+                    GUILayout.Label(hasSitPoseA
+                        ? $"Calibrating: {GetActiveModelKey()} / {activeSitClipKey}"
+                        : "Sit Pose: None (sit on window/taskbar or pick Sit anim)");
+                    float sitValA = GetSavedSitYOffset(activeSitClipKey);
+                    if (DrawSlider("Sit Y-Off", ref sitValA, -0.5f, 0.5f, 0f))
+                    {
+                        ApplySitYOffsetDirect(sitValA);
+                        SetSavedSitYOffset(activeSitClipKey, sitValA);
+                        SaveConfig();
+                    }
+                }
+
+                GUILayout.Space(6);
+                GUILayout.Label("--- Tandem Momo + Okarun Co-Anims ---");
+                GUILayout.BeginHorizontal();
+                bool newTurbo = GUILayout.Toggle(tandemUseTurbo, " Turbo Okarun");
+                if (newTurbo != tandemUseTurbo) { tandemUseTurbo = newTurbo; DespawnTandem(); SaveConfig(); }
+                bool newKeep = GUILayout.Toggle(keepTandemVisible, " Keep On Screen");
+                if (newKeep != keepTandemVisible) { keepTandemVisible = newKeep; SaveConfig(); }
+                GUILayout.EndHorizontal();
+                if (DrawSlider("Spacing", ref tandemOffsetX, -1.5f, 1.5f, 0.72f)) SaveConfig();
+
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Co-Anim 1 (20.7s)")) SpawnAndRunTandemCoAnim(0);
+                if (GUILayout.Button("Co-Anim 2 (23.4s)")) SpawnAndRunTandemCoAnim(1);
+                if (GUILayout.Button("Despawn", GUILayout.Width(72))) DespawnTandem();
+                GUILayout.EndHorizontal();
+            }
+            else
+            {
+                bool newHk = GUILayout.Toggle(cfgEnableGlobalHotkeys, " Enable Global Hotkeys (uncheck for Tray-only mode)");
+                if (newHk != cfgEnableGlobalHotkeys)
+                {
+                    cfgEnableGlobalHotkeys = newHk;
+                    SaveConfig();
+                    statusMessage = cfgEnableGlobalHotkeys ? "Global Hotkeys ON" : "Global Hotkeys OFF (Tray-only)";
+                }
+                GUILayout.Space(8);
+                GUILayout.Label("=== Global Hotkeys ===");
+                GUILayout.Space(6);
+                GUILayout.Label("Ctrl + Alt + M   ->  Toggle this Controls Panel");
+                GUILayout.Label("Ctrl + Alt + V   ->  Hide / Show Avatar");
+                GUILayout.Label("Ctrl + Alt + F   ->  Freeze / Unfreeze Frame");
+                GUILayout.Label("Ctrl + Alt + A   ->  Cycle Next Animation");
+                GUILayout.Label("Ctrl + Alt + N   ->  Move to Next Monitor");
+                GUILayout.Label("Ctrl + Alt + R   ->  Restart MateEngine");
+                GUILayout.Space(12);
+                GUILayout.Label("=== Quick Actions ===");
+                if (GUILayout.Button(avatarHidden ? "Show Avatar (Ctrl+Alt+V)" : "Hide Avatar (Ctrl+Alt+V)")) ToggleHideAvatar();
+                if (GUILayout.Button(avatarFrozen ? "Unfreeze Frame (Ctrl+Alt+F)" : "Freeze Frame (Ctrl+Alt+F)")) ToggleFreezeFrame();
+                if (GUILayout.Button("Cycle Next Animation (Ctrl+Alt+A)")) CycleNextAnimation();
+                if (GUILayout.Button("Move to Next Monitor (Ctrl+Alt+N)")) MoveToNextMonitor();
+                if (GUILayout.Button("Restart MateEngine (Ctrl+Alt+R)")) RestartApp();
+                GUILayout.Space(12);
+                GUILayout.Label("=== MateEngine Built-in Controls ===");
+                GUILayout.Label("Scroll on character  ->  Scale avatar size");
+                GUILayout.Label("Drag character       ->  Move / sit on window");
+                GUILayout.Label("Right-click tray     ->  All tray & mod toggles");
+            }
+
+            GUILayout.FlexibleSpace();
+            GUILayout.Label($"<color=#94A3B8>{statusMessage}</color>");
+            GUI.DragWindow(new Rect(0, 0, 10000, 38));
+        }
+
+        private void DrawStartupAudioRow(string label, string hexColor, ref string path, string wavPattern)
+        {
+            string shortName = string.IsNullOrEmpty(path) ? "(default)" : Path.GetFileName(path);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"<color={hexColor}><b>{label}:</b></color> {shortName}", GUILayout.Width(335));
+            if (GUILayout.Button("<", GUILayout.Width(26)))
+                CycleStartupWav(ref path, wavPattern, -1);
+            if (GUILayout.Button(">", GUILayout.Width(26)))
+                CycleStartupWav(ref path, wavPattern, +1);
+            if (GUILayout.Button("Test", GUILayout.Width(50)))
+            {
+                ApplyAudioSettings();
+                SaveConfig();
+                TestStartupSound(path);
+            }
+            GUILayout.EndHorizontal();
+
+            // Display compact relative path (e.g. dandadan_audio\vo_hero_dm00_home_start01.wav) when inside workspace so the full filename is always visible & editable; full absolute paths still work!
+            string rootPrefix = cfgCompassRoot.TrimEnd('\\', '/') + "\\";
+            string displayPath = path ?? "";
+            bool isRel = displayPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase);
+            if (isRel) displayPath = displayPath.Substring(rootPrefix.Length);
+
+            string edited = GUILayout.TextField(displayPath, GUILayout.Width(440));
+            if (edited != displayPath)
+            {
+                string trimmed = edited.Trim();
+                if (!string.IsNullOrEmpty(trimmed) && !Path.IsPathRooted(trimmed))
+                    path = Path.Combine(cfgCompassRoot, trimmed);
+                else
+                    path = trimmed;
+            }
+            GUILayout.Space(4);
+        }
+
+        private void CycleStartupWav(ref string path, string pattern, int dir)
+        {
+            try
+            {
+                string audioDir = Path.Combine(cfgCompassRoot, "dandadan_audio");
+                if (!Directory.Exists(audioDir)) return;
+                var files = Directory.GetFiles(audioDir, pattern).OrderBy(x => x).ToList();
+                if (files.Count == 0) return;
+                string curPath = path;
+                int idx = files.FindIndex(f => string.Equals(f, curPath, StringComparison.OrdinalIgnoreCase));
+                int next = idx < 0 ? 0 : (idx + dir + files.Count) % files.Count;
+                path = files[next];
+                ApplyAudioSettings();
+                SaveConfig();
+                TestStartupSound(path);
+            }
+            catch { }
+        }
+
+        private bool DrawSlider(string label, ref float val, float min, float max, float defaultVal)
+        {
+            if (!sliderTextBufs.ContainsKey(label))
+                sliderTextBufs[label] = val.ToString("0.###", CultureInfo.InvariantCulture);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, GUILayout.Width(88));
+            float clamped = Mathf.Clamp(val, min, max);
+            float next = GUILayout.HorizontalSlider(clamped, min, max);
+            string buf = sliderTextBufs[label];
+            string nextBuf = GUILayout.TextField(buf, GUILayout.Width(58));
+            bool reset = GUILayout.Button("R", GUILayout.Width(24));
+            GUILayout.EndHorizontal();
+
+            if (reset)
+            {
+                bool changed = Mathf.Abs(val - defaultVal) > 0.0001f;
+                val = defaultVal;
+                sliderTextBufs[label] = val.ToString("0.###", CultureInfo.InvariantCulture);
+                return changed;
+            }
+            if (Mathf.Abs(next - clamped) > 0.0005f)
+            {
+                val = (float)Math.Round(next, 3);
+                sliderTextBufs[label] = val.ToString("0.###", CultureInfo.InvariantCulture);
+                return true;
+            }
+            if (nextBuf != buf)
+            {
+                sliderTextBufs[label] = nextBuf;
+                if (float.TryParse(nextBuf, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+                {
+                    if (Mathf.Abs(parsed - val) > 0.0001f)
+                    {
+                        val = parsed;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
+    public class FlatOpacityCameraEffect : MonoBehaviour
+    {
+        public float Opacity = 1.0f;
+        public float ClipBottomPx = 0f;
+        public int RenderHits = 0;
+        private Material blitMat;
+        private bool initTried = false;
+
+        private void EnsureMat()
+        {
+            if (initTried) return;
+            initTried = true;
+            var sh = Shader.Find("Sprites/Default");
+            if (sh == null) sh = Shader.Find("UI/Default");
+            if (sh != null)
+            {
+                blitMat = new Material(sh);
+                blitMat.hideFlags = HideFlags.HideAndDontSave;
+                DandadanBootstrap.Log($"FlatOpacityCameraEffect initialized with shader: {sh.name}");
+            }
+            else
+            {
+                DandadanBootstrap.Log("FlatOpacityCameraEffect: no Sprites/Default or UI/Default shader found");
+            }
+        }
+
+        private void OnRenderImage(RenderTexture src, RenderTexture dest)
+        {
+            RenderHits++;
+            bool doOpacity = Opacity < 0.99f;
+            bool doClip = ClipBottomPx > 1f;
+
+            if (!doOpacity && !doClip)
+            {
+                Graphics.Blit(src, dest);
+                return;
+            }
+
+            if (doOpacity)
+            {
+                EnsureMat();
+                if (blitMat != null)
+                {
+                    RenderTexture prev = RenderTexture.active;
+                    RenderTexture.active = dest;
+                    GL.Clear(false, true, Color.clear);
+                    RenderTexture.active = prev;
+                    blitMat.color = new Color(1f, 1f, 1f, Mathf.Clamp(Opacity, 0.05f, 1f));
+                    Graphics.Blit(src, dest, blitMat);
+                }
+                else
+                {
+                    Graphics.Blit(src, dest);
+                }
+            }
+            else
+            {
+                Graphics.Blit(src, dest);
+            }
+
+            if (doClip)
+            {
+                int h = dest != null ? dest.height : Screen.height;
+                int w = dest != null ? dest.width : Screen.width;
+                int clipH = Mathf.Clamp(Mathf.RoundToInt(ClipBottomPx * ((float)h / Mathf.Max(1, Screen.height))), 0, h);
+                if (clipH > 0)
+                {
+                    RenderTexture prev = RenderTexture.active;
+                    RenderTexture.active = dest;
+                    GL.Viewport(new Rect(0, 0, w, clipH));
+                    GL.Clear(false, true, Color.clear);
+                    GL.Viewport(new Rect(0, 0, w, h));
+                    RenderTexture.active = prev;
+                }
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (blitMat != null) Destroy(blitMat);
+        }
+    }
+}

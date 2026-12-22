@@ -1,0 +1,17 @@
+﻿import bpy
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.preferences.addon_enable(module="bl_ext.user_default.vrm")
+arm_data = bpy.data.armatures.new("A")
+arm = bpy.data.objects.new("A", arm_data)
+bpy.context.collection.objects.link(arm)
+vrm0 = arm_data.vrm_addon_extension.vrm0
+bsg = vrm0.blend_shape_master.blend_shape_groups.add()
+print("bsg attrs:", [a for a in dir(bsg) if not a.startswith("_")])
+mv = bsg.material_values.add()
+print("mv attrs:", [a for a in dir(mv) if not a.startswith("_")])
+cg = vrm0.secondary_animation.collider_groups.add()
+print("cg attrs:", [a for a in dir(cg) if not a.startswith("_")])
+c = cg.colliders.add()
+print("collider attrs:", [a for a in dir(c) if not a.startswith("_")])
+bg = vrm0.secondary_animation.bone_groups.add()
+print("bg attrs:", [a for a in dir(bg) if not a.startswith("_")])

@@ -1,0 +1,42 @@
+# Build artifacts
+**/bin/
+**/obj/
+*.dll
+*.pdb
+*.log
+
+# Large extracted game assets / binaries (reproducible via tools/)
+dandadan_bundles/
+vrm_output/
+animated_blends/
+compass_anims/
+dandadan_audio/*.wav
+extracted*/
+fbx*/
+temp*/
+*.bundle
+*.vrm
+*.blend
+*.blend1
+*.fbx
+*.apk
+*.xapk
+*.zip
+*.7z
+*.png
+*.jpg
+*.wav
+*.ogg
+*.mp3
+*.cmusc
+*.cpose
+*.npz
+
+# Keep CSV transcripts and markdown docs
+!dandadan_audio/voice_transcripts.csv
+!*.md
+
+tools/AssetStudioModCLI/
+vrm_work/
+compass_inspect/metadata.cbin
+

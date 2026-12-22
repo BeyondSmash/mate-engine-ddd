@@ -1,0 +1,1472 @@
+[
+  {
+    "file": "vo_hero_dm00_attack01.wav",
+    "character": "Momo",
+    "ja": "はっ"
+  },
+  {
+    "file": "vo_hero_dm00_attack02.wav",
+    "character": "Momo",
+    "ja": "へっ"
+  },
+  {
+    "file": "vo_hero_dm00_attack03.wav",
+    "character": "Momo",
+    "ja": "うるっ!"
+  },
+  {
+    "file": "vo_hero_dm00_attack04.wav",
+    "character": "Momo",
+    "ja": "くれー!"
+  },
+  {
+    "file": "vo_hero_dm00_attack05.wav",
+    "character": "Momo",
+    "ja": "これ!"
+  },
+  {
+    "file": "vo_hero_dm00_attack06.wav",
+    "character": "Momo",
+    "ja": "えい!"
+  },
+  {
+    "file": "vo_hero_dm00_attack07.wav",
+    "character": "Momo",
+    "ja": "とれ!"
+  },
+  {
+    "file": "vo_hero_dm00_attack08.wav",
+    "character": "Momo",
+    "ja": "はいっ"
+  },
+  {
+    "file": "vo_hero_dm00_attack09.wav",
+    "character": "Momo",
+    "ja": "たっ!"
+  },
+  {
+    "file": "vo_hero_dm00_attack10.wav",
+    "character": "Momo",
+    "ja": "行け!"
+  },
+  {
+    "file": "vo_hero_dm00_cap_start01.wav",
+    "character": "Momo",
+    "ja": "内が低本を見せてやるぜ"
+  },
+  {
+    "file": "vo_hero_dm00_cap_start02.wav",
+    "character": "Momo",
+    "ja": "なにこれ?宇宙人と関係あんの?"
+  },
+  {
+    "file": "vo_hero_dm00_cap_start03.wav",
+    "character": "Momo",
+    "ja": "タクセワが焼けるわ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill01.wav",
+    "character": "Momo",
+    "ja": "近づくんじゃねー!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill02.wav",
+    "character": "Momo",
+    "ja": "これでも食らえ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill03.wav",
+    "character": "Momo",
+    "ja": "一瞬捕まっとけ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill04.wav",
+    "character": "Momo",
+    "ja": "てめぇ!ちょっと止まれよ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill05.wav",
+    "character": "Momo",
+    "ja": "いくよ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill06.wav",
+    "character": "Momo",
+    "ja": "どこか!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill07.wav",
+    "character": "Momo",
+    "ja": "気を付くっす!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill08.wav",
+    "character": "Momo",
+    "ja": "かかってきな!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill09.wav",
+    "character": "Momo",
+    "ja": "いいこと思いついた!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill51.wav",
+    "character": "Momo",
+    "ja": "どっとと帰れ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill52.wav",
+    "character": "Momo",
+    "ja": "はあ、クリシバル!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill53.wav",
+    "character": "Momo",
+    "ja": "関連しやがれ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill54.wav",
+    "character": "Momo",
+    "ja": "逃がすわけねぇだろ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill55.wav",
+    "character": "Momo",
+    "ja": "うちについてきて!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill56.wav",
+    "character": "Momo",
+    "ja": "チットしてるポケー!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill57.wav",
+    "character": "Momo",
+    "ja": "まだまだこっから!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill58.wav",
+    "character": "Momo",
+    "ja": "なんも怖くねえわ!"
+  },
+  {
+    "file": "vo_hero_dm00_card_skill59.wav",
+    "character": "Momo",
+    "ja": "このまま様子見るか!"
+  },
+  {
+    "file": "vo_hero_dm00_d_damage01.wav",
+    "character": "Momo",
+    "ja": "ねっ"
+  },
+  {
+    "file": "vo_hero_dm00_damage01.wav",
+    "character": "Momo",
+    "ja": "やばっ"
+  },
+  {
+    "file": "vo_hero_dm00_damage02.wav",
+    "character": "Momo",
+    "ja": "やっ!"
+  },
+  {
+    "file": "vo_hero_dm00_damage03.wav",
+    "character": "Momo",
+    "ja": "いってぇなぁ!"
+  },
+  {
+    "file": "vo_hero_dm00_damage04.wav",
+    "character": "Momo",
+    "ja": "うそ!"
+  },
+  {
+    "file": "vo_hero_dm00_damage05.wav",
+    "character": "Momo",
+    "ja": "最悪なんだけど!"
+  },
+  {
+    "file": "vo_hero_dm00_damage06.wav",
+    "character": "Momo",
+    "ja": "マジかんべー!"
+  },
+  {
+    "file": "vo_hero_dm00_dead01.wav",
+    "character": "Momo",
+    "ja": "テネはうちをおこらせたぜ"
+  },
+  {
+    "file": "vo_hero_dm00_dead02.wav",
+    "character": "Momo",
+    "ja": "そのツラ! 絶対に忘れねぇ!"
+  },
+  {
+    "file": "vo_hero_dm00_dead03.wav",
+    "character": "Momo",
+    "ja": "ふざけんなってめぇ!"
+  },
+  {
+    "file": "vo_hero_dm00_debuff01.wav",
+    "character": "Momo",
+    "ja": "マジやばいんですけど"
+  },
+  {
+    "file": "vo_hero_dm00_debuff02.wav",
+    "character": "Momo",
+    "ja": "なんじゃえ!"
+  },
+  {
+    "file": "vo_hero_dm00_debuff03.wav",
+    "character": "Momo",
+    "ja": "あ?なにこれ?"
+  },
+  {
+    "file": "vo_hero_dm00_event01.wav",
+    "character": "Momo",
+    "ja": "なんか面白いことやってるっぽい"
+  },
+  {
+    "file": "vo_hero_dm00_event02.wav",
+    "character": "Momo",
+    "ja": "なになに?宇宙人集来?"
+  },
+  {
+    "file": "vo_hero_dm00_event03.wav",
+    "character": "Momo",
+    "ja": "お化けでも出た?それとも土の子!"
+  },
+  {
+    "file": "vo_hero_dm00_gacha_result01.wav",
+    "character": "Momo",
+    "ja": "もうれい"
+  },
+  {
+    "file": "vo_hero_dm00_gacha_result02.wav",
+    "character": "Momo",
+    "ja": "文字か"
+  },
+  {
+    "file": "vo_hero_dm00_gacha_result03.wav",
+    "character": "Momo",
+    "ja": "いいじゃん!"
+  },
+  {
+    "file": "vo_hero_dm00_gacha_result04.wav",
+    "character": "Momo",
+    "ja": "なんか良さそうじゃね"
+  },
+  {
+    "file": "vo_hero_dm00_gacha_result05.wav",
+    "character": "Momo",
+    "ja": "うしょー!"
+  },
+  {
+    "file": "vo_hero_dm00_gacha_start01.wav",
+    "character": "Momo",
+    "ja": "なんじゃこれ!?"
+  },
+  {
+    "file": "vo_hero_dm00_game_start01.wav",
+    "character": "Momo",
+    "ja": "こいつは家がぶった押す"
+  },
+  {
+    "file": "vo_hero_dm00_game_start02.wav",
+    "character": "Momo",
+    "ja": "ぼっこぼこにしとろえ!"
+  },
+  {
+    "file": "vo_hero_dm00_game_start03.wav",
+    "character": "Momo",
+    "ja": "任せて!一応とろ!"
+  },
+  {
+    "file": "vo_hero_dm00_game_win01_01.wav",
+    "character": "Momo",
+    "ja": "この勝負は"
+  },
+  {
+    "file": "vo_hero_dm00_game_win01_02.wav",
+    "character": "Momo",
+    "ja": "うちの勝ちだ!"
+  },
+  {
+    "file": "vo_hero_dm00_ha01.wav",
+    "character": "Momo",
+    "ja": "おい、邪魔だ!"
+  },
+  {
+    "file": "vo_hero_dm00_ha02.wav",
+    "character": "Momo",
+    "ja": "ニゴスカー!"
+  },
+  {
+    "file": "vo_hero_dm00_ha03.wav",
+    "character": "Momo",
+    "ja": "ふざけてんじゃねぇよ!"
+  },
+  {
+    "file": "vo_hero_dm00_ha_start01a.wav",
+    "character": "Momo",
+    "ja": "こっちこいや!"
+  },
+  {
+    "file": "vo_hero_dm00_ha_start01b.wav",
+    "character": "Momo",
+    "ja": "こっち来いよ!"
+  },
+  {
+    "file": "vo_hero_dm00_ha_start02a.wav",
+    "character": "Momo",
+    "ja": "ちょっとつろかぜ!"
+  },
+  {
+    "file": "vo_hero_dm00_ha_start02b.wav",
+    "character": "Momo",
+    "ja": "ちょっと辛かせー"
+  },
+  {
+    "file": "vo_hero_dm00_ha_start03a.wav",
+    "character": "Momo",
+    "ja": "しょうがねぇなぁ"
+  },
+  {
+    "file": "vo_hero_dm00_ha_start03b.wav",
+    "character": "Momo",
+    "ja": "しょうがねぇなぁ"
+  },
+  {
+    "file": "vo_hero_dm00_home_start01.wav",
+    "character": "Momo",
+    "ja": "ただいま、お化けは出たかね"
+  },
+  {
+    "file": "vo_hero_dm00_home_start02.wav",
+    "character": "Momo",
+    "ja": "なーにしてんのー"
+  },
+  {
+    "file": "vo_hero_dm00_home_start03.wav",
+    "character": "Momo",
+    "ja": "どうしたどうした"
+  },
+  {
+    "file": "vo_hero_dm00_inbox01.wav",
+    "character": "Momo",
+    "ja": "そうだ!あんたになんか来てたよ!"
+  },
+  {
+    "file": "vo_hero_dm00_inbox02.wav",
+    "character": "Momo",
+    "ja": "ねえ誰からの連絡"
+  },
+  {
+    "file": "vo_hero_dm00_inbox03.wav",
+    "character": "Momo",
+    "ja": "うちスマホないからさー"
+  },
+  {
+    "file": "vo_hero_dm00_jump01.wav",
+    "character": "Momo",
+    "ja": "よっ!"
+  },
+  {
+    "file": "vo_hero_dm00_kill_enemy01.wav",
+    "character": "Momo",
+    "ja": "こんにゃるかーい!!"
+  },
+  {
+    "file": "vo_hero_dm00_kill_enemy02.wav",
+    "character": "Momo",
+    "ja": "うちの勝ち!"
+  },
+  {
+    "file": "vo_hero_dm00_kill_enemy03.wav",
+    "character": "Momo",
+    "ja": "遊びじゃないんだからね"
+  },
+  {
+    "file": "vo_hero_dm00_kill_enemy04.wav",
+    "character": "Momo",
+    "ja": "うっとと行きやがれ!"
+  },
+  {
+    "file": "vo_hero_dm00_kill_enemy05.wav",
+    "character": "Momo",
+    "ja": "ざっとこんなもんよ!"
+  },
+  {
+    "file": "vo_hero_dm00_l_attack01.wav",
+    "character": "Momo",
+    "ja": "うれー!"
+  },
+  {
+    "file": "vo_hero_dm00_l_attack02.wav",
+    "character": "Momo",
+    "ja": "ボケ!"
+  },
+  {
+    "file": "vo_hero_dm00_l_attack03.wav",
+    "character": "Momo",
+    "ja": "うるーっ!"
+  },
+  {
+    "file": "vo_hero_dm00_l_attack04.wav",
+    "character": "Momo",
+    "ja": "どうや!"
+  },
+  {
+    "file": "vo_hero_dm00_l_damage01.wav",
+    "character": "Momo",
+    "ja": "クソガー!"
+  },
+  {
+    "file": "vo_hero_dm00_landing01.wav",
+    "character": "Momo",
+    "ja": "と!"
+  },
+  {
+    "file": "vo_hero_dm00_level_up01.wav",
+    "character": "Momo",
+    "ja": "うっしゃー!この中止!"
+  },
+  {
+    "file": "vo_hero_dm00_level_up02.wav",
+    "character": "Momo",
+    "ja": "へぇー!おんとやるじゃん!"
+  },
+  {
+    "file": "vo_hero_dm00_level_up03.wav",
+    "character": "Momo",
+    "ja": "すげー!なんか最近かっこよくね!"
+  },
+  {
+    "file": "vo_hero_dm00_life_max01.wav",
+    "character": "Momo",
+    "ja": "助かったー!"
+  },
+  {
+    "file": "vo_hero_dm00_life_max02.wav",
+    "character": "Momo",
+    "ja": "マジすごい!"
+  },
+  {
+    "file": "vo_hero_dm00_life_max03.wav",
+    "character": "Momo",
+    "ja": "もしかして超能力!?"
+  },
+  {
+    "file": "vo_hero_dm00_medal01.wav",
+    "character": "Momo",
+    "ja": "ふーん、いいんじゃね?"
+  },
+  {
+    "file": "vo_hero_dm00_medal02.wav",
+    "character": "Momo",
+    "ja": "おー!すごっ!"
+  },
+  {
+    "file": "vo_hero_dm00_medal03.wav",
+    "character": "Momo",
+    "ja": "ありがとうね!"
+  },
+  {
+    "file": "vo_hero_dm00_medal04.wav",
+    "character": "Momo",
+    "ja": "なにこれ!?バチャに聞いてみよう!"
+  },
+  {
+    "file": "vo_hero_dm00_mission_clear01.wav",
+    "character": "Momo",
+    "ja": "よいしょー!バイトダイケットー!"
+  },
+  {
+    "file": "vo_hero_dm00_mission_clear02.wav",
+    "character": "Momo",
+    "ja": "見た?うちの超ファインプレー!"
+  },
+  {
+    "file": "vo_hero_dm00_mission_clear03.wav",
+    "character": "Momo",
+    "ja": "ナイス!温泉でも行く?"
+  },
+  {
+    "file": "vo_hero_dm00_other01.wav",
+    "character": "Momo",
+    "ja": "オカル!本気使って!"
+  },
+  {
+    "file": "vo_hero_dm00_other02.wav",
+    "character": "Momo",
+    "ja": "行くよ!オカル!"
+  },
+  {
+    "file": "vo_hero_dm00_passive01_01.wav",
+    "character": "Momo",
+    "ja": "おっしゃ!"
+  },
+  {
+    "file": "vo_hero_dm00_passive01_02.wav",
+    "character": "Momo",
+    "ja": "いくぜー!"
+  },
+  {
+    "file": "vo_hero_dm00_passive02.wav",
+    "character": "Momo",
+    "ja": "やるしかねぇ!"
+  },
+  {
+    "file": "vo_hero_dm00_passive03.wav",
+    "character": "Momo",
+    "ja": "うちを信じて!"
+  },
+  {
+    "file": "vo_hero_dm00_pose01.wav",
+    "character": "Momo",
+    "ja": "うちはモモ、よろしくね!"
+  },
+  {
+    "file": "vo_hero_dm00_pose02.wav",
+    "character": "Momo",
+    "ja": "ねぇねぇ、オカルンにかけなかった?"
+  },
+  {
+    "file": "vo_hero_dm00_pose03.wav",
+    "character": "Momo",
+    "ja": "大丈夫!うちに任せな!"
+  },
+  {
+    "file": "vo_hero_dm00_rank_down01.wav",
+    "character": "Momo",
+    "ja": "ちょっとやつやつじゃくじけません"
+  },
+  {
+    "file": "vo_hero_dm00_rank_down02.wav",
+    "character": "Momo",
+    "ja": "うちも強くなろう!"
+  },
+  {
+    "file": "vo_hero_dm00_rank_down03.wav",
+    "character": "Momo",
+    "ja": "今はクダクダ言ってる場合じゃねえ!"
+  },
+  {
+    "file": "vo_hero_dm00_rank_up01.wav",
+    "character": "Momo",
+    "ja": "楽勝っぽくね!"
+  },
+  {
+    "file": "vo_hero_dm00_rank_up02.wav",
+    "character": "Momo",
+    "ja": "うちら最強じゃね"
+  },
+  {
+    "file": "vo_hero_dm00_rank_up03.wav",
+    "character": "Momo",
+    "ja": "あんたもナイス!"
+  },
+  {
+    "file": "vo_hero_dm00_reaction01.wav",
+    "character": "Momo",
+    "ja": "ねえ、あんた!宇宙人見たことある?うちは、ある!"
+  },
+  {
+    "file": "vo_hero_dm00_reaction02_01.wav",
+    "character": "Momo",
+    "ja": "お待ちなよ教えてあげる"
+  },
+  {
+    "file": "vo_hero_dm00_reaction02_02.wav",
+    "character": "Momo",
+    "ja": "お腹の下に力を入れて、頭の先から気をピーンと出すの!"
+  },
+  {
+    "file": "vo_hero_dm00_reaction03_01.wav",
+    "character": "Momo",
+    "ja": "あ どした幽霊に取り付かれた未定な顔して"
+  },
+  {
+    "file": "vo_hero_dm00_reaction03_02.wav",
+    "character": "Momo",
+    "ja": "なんかあったら相談してよ!うちのばーちゃん、冷媒師だし!"
+  },
+  {
+    "file": "vo_hero_dm00_reaction06_01.wav",
+    "character": "Momo",
+    "ja": "なぁ、どこにいるんだよ、カルマ。"
+  },
+  {
+    "file": "vo_hero_dm00_reaction06_02.wav",
+    "character": "Momo",
+    "ja": "はぁ…なんかめっちゃブルー"
+  },
+  {
+    "file": "vo_hero_dm00_reaction08.wav",
+    "character": "Momo",
+    "ja": "もえ、もえ、聞こーほー!二度と選べるからな!"
+  },
+  {
+    "file": "vo_hero_dm00_reaction10_01.wav",
+    "character": "Momo",
+    "ja": "ねね!土残ってヤバくね!"
+  },
+  {
+    "file": "vo_hero_dm00_reaction10_02.wav",
+    "character": "Momo",
+    "ja": "本物の土の子みたい!"
+  },
+  {
+    "file": "vo_hero_dm00_respown01.wav",
+    "character": "Momo",
+    "ja": "ボロボロじゃねぇかよ!ヴェシャシロ!"
+  },
+  {
+    "file": "vo_hero_dm00_respown02.wav",
+    "character": "Momo",
+    "ja": "つまり何?ヤバイってこと!?"
+  },
+  {
+    "file": "vo_hero_dm00_respown03.wav",
+    "character": "Momo",
+    "ja": "反撃開始だクソだろ!"
+  },
+  {
+    "file": "vo_hero_dm00_selected01.wav",
+    "character": "Momo",
+    "ja": "うちに任せろい!"
+  },
+  {
+    "file": "vo_hero_dm00_selected02.wav",
+    "character": "Momo",
+    "ja": "よっしゃ!やるか!"
+  },
+  {
+    "file": "vo_hero_dm00_selected03.wav",
+    "character": "Momo",
+    "ja": "宇宙人でも何でもかがってこえ!"
+  },
+  {
+    "file": "vo_hero_dm00_sp01.wav",
+    "character": "Momo",
+    "ja": "どけ!ごらん!"
+  },
+  {
+    "file": "vo_hero_dm00_sp02.wav",
+    "character": "Momo",
+    "ja": "邪魔すんじゃねーよ!"
+  },
+  {
+    "file": "vo_hero_dm00_sp03.wav",
+    "character": "Momo",
+    "ja": "くれぼけ!"
+  },
+  {
+    "file": "vo_hero_dm00_sp_end01.wav",
+    "character": "Momo",
+    "ja": "いっちゃあがり!"
+  },
+  {
+    "file": "vo_hero_dm00_sp_end02.wav",
+    "character": "Momo",
+    "ja": "帰るとしますか"
+  },
+  {
+    "file": "vo_hero_dm00_sp_end03.wav",
+    "character": "Momo",
+    "ja": "ねえときな"
+  },
+  {
+    "file": "vo_hero_dm00_sp_ready01.wav",
+    "character": "Momo",
+    "ja": "テーマイは今、ぶち殺すことが決定したぜ!"
+  },
+  {
+    "file": "vo_hero_dm00_sp_start01.wav",
+    "character": "Momo",
+    "ja": "うちに考えがあるから"
+  },
+  {
+    "file": "vo_hero_dm00_sp_start02.wav",
+    "character": "Momo",
+    "ja": "どいつもこいつもうるせーなー!"
+  },
+  {
+    "file": "vo_hero_dm00_sp_start03.wav",
+    "character": "Momo",
+    "ja": "どうなっても知らねえぞ!"
+  },
+  {
+    "file": "vo_hero_dm00_stan01.wav",
+    "character": "Momo",
+    "ja": "やばい、目が回って"
+  },
+  {
+    "file": "vo_hero_dm00_taunt01.wav",
+    "character": "Momo",
+    "ja": "ズルする奴は許せねーのよーちは!"
+  },
+  {
+    "file": "vo_hero_dm00_thx_buff01.wav",
+    "character": "Momo",
+    "ja": "マジ助かる!"
+  },
+  {
+    "file": "vo_hero_dm00_thx_buff02.wav",
+    "character": "Momo",
+    "ja": "すげーじゃん!"
+  },
+  {
+    "file": "vo_hero_dm00_thx_buff03.wav",
+    "character": "Momo",
+    "ja": "ナイス!"
+  },
+  {
+    "file": "vo_hero_do00_attack01.wav",
+    "character": "Okarun",
+    "ja": "よっ"
+  },
+  {
+    "file": "vo_hero_do00_attack02.wav",
+    "character": "Okarun",
+    "ja": "くっ"
+  },
+  {
+    "file": "vo_hero_do00_attack03.wav",
+    "character": "Okarun",
+    "ja": "ふっ"
+  },
+  {
+    "file": "vo_hero_do00_attack04.wav",
+    "character": "Okarun",
+    "ja": "くっ"
+  },
+  {
+    "file": "vo_hero_do00_attack05.wav",
+    "character": "Okarun",
+    "ja": "これで"
+  },
+  {
+    "file": "vo_hero_do00_attack06.wav",
+    "character": "Okarun",
+    "ja": "ここ"
+  },
+  {
+    "file": "vo_hero_do00_attack07.wav",
+    "character": "Okarun",
+    "ja": "ネッ"
+  },
+  {
+    "file": "vo_hero_do00_attack08.wav",
+    "character": "Okarun",
+    "ja": "しゅう"
+  },
+  {
+    "file": "vo_hero_do00_attack09.wav",
+    "character": "Okarun",
+    "ja": "まだ"
+  },
+  {
+    "file": "vo_hero_do00_attack10.wav",
+    "character": "Okarun",
+    "ja": "行くぜー"
+  },
+  {
+    "file": "vo_hero_do00_cap_start01.wav",
+    "character": "Okarun",
+    "ja": "こんな感じか?"
+  },
+  {
+    "file": "vo_hero_do00_cap_start02.wav",
+    "character": "Okarun",
+    "ja": "どうせダメだろうけど言う"
+  },
+  {
+    "file": "vo_hero_do00_cap_start03.wav",
+    "character": "Okarun",
+    "ja": "追いつかれる前にもらっとくぜ"
+  },
+  {
+    "file": "vo_hero_do00_card_skill01.wav",
+    "character": "Okarun",
+    "ja": "ノイルゼ"
+  },
+  {
+    "file": "vo_hero_do00_card_skill02.wav",
+    "character": "Okarun",
+    "ja": "一気に行くぜ!"
+  },
+  {
+    "file": "vo_hero_do00_card_skill03.wav",
+    "character": "Okarun",
+    "ja": "やめとけそういうの"
+  },
+  {
+    "file": "vo_hero_do00_card_skill04.wav",
+    "character": "Okarun",
+    "ja": "あいつやっていいんだよな"
+  },
+  {
+    "file": "vo_hero_do00_card_skill05.wav",
+    "character": "Okarun",
+    "ja": "待ってるよ"
+  },
+  {
+    "file": "vo_hero_do00_card_skill06.wav",
+    "character": "Okarun",
+    "ja": "捕まえたぜ!"
+  },
+  {
+    "file": "vo_hero_do00_card_skill07.wav",
+    "character": "Okarun",
+    "ja": "かっけーじゃんよー"
+  },
+  {
+    "file": "vo_hero_do00_card_skill08.wav",
+    "character": "Okarun",
+    "ja": "絶対守るぜ"
+  },
+  {
+    "file": "vo_hero_do00_card_skill09.wav",
+    "character": "Okarun",
+    "ja": "この変化"
+  },
+  {
+    "file": "vo_hero_do00_card_skill51.wav",
+    "character": "Okarun",
+    "ja": "ぶっ飛ばす!"
+  },
+  {
+    "file": "vo_hero_do00_card_skill52.wav",
+    "character": "Okarun",
+    "ja": "ヌアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアアア"
+  },
+  {
+    "file": "vo_hero_do00_card_skill53.wav",
+    "character": "Okarun",
+    "ja": "そいつはやっちゃいけぬ"
+  },
+  {
+    "file": "vo_hero_do00_card_skill54.wav",
+    "character": "Okarun",
+    "ja": "思いっきり蹴飛ばす"
+  },
+  {
+    "file": "vo_hero_do00_card_skill55.wav",
+    "character": "Okarun",
+    "ja": "じゃあちょっと行ってくるぜー"
+  },
+  {
+    "file": "vo_hero_do00_card_skill56.wav",
+    "character": "Okarun",
+    "ja": "見えちゃうぜー"
+  },
+  {
+    "file": "vo_hero_do00_card_skill57.wav",
+    "character": "Okarun",
+    "ja": "Are you?"
+  },
+  {
+    "file": "vo_hero_do00_card_skill58.wav",
+    "character": "Okarun",
+    "ja": "もう強しない"
+  },
+  {
+    "file": "vo_hero_do00_card_skill59.wav",
+    "character": "Okarun",
+    "ja": "おいとくぜー"
+  },
+  {
+    "file": "vo_hero_do00_d_damage01.wav",
+    "character": "Okarun",
+    "ja": "自分の胸よ"
+  },
+  {
+    "file": "vo_hero_do00_damage01.wav",
+    "character": "Okarun",
+    "ja": "ぬっ"
+  },
+  {
+    "file": "vo_hero_do00_damage02.wav",
+    "character": "Okarun",
+    "ja": "くっ"
+  },
+  {
+    "file": "vo_hero_do00_damage03.wav",
+    "character": "Okarun",
+    "ja": "いて!"
+  },
+  {
+    "file": "vo_hero_do00_damage04.wav",
+    "character": "Okarun",
+    "ja": "どっ"
+  },
+  {
+    "file": "vo_hero_do00_damage05.wav",
+    "character": "Okarun",
+    "ja": "ナイルゼ"
+  },
+  {
+    "file": "vo_hero_do00_damage05_a.wav",
+    "character": "Okarun",
+    "ja": "ナイルゼ"
+  },
+  {
+    "file": "vo_hero_do00_damage06.wav",
+    "character": "Okarun",
+    "ja": "マジかよ"
+  },
+  {
+    "file": "vo_hero_do00_dash_attack01.wav",
+    "character": "Okarun",
+    "ja": "逃がさねーぜー"
+  },
+  {
+    "file": "vo_hero_do00_dash_attack02.wav",
+    "character": "Okarun",
+    "ja": "めんどくせー"
+  },
+  {
+    "file": "vo_hero_do00_dash_attack03.wav",
+    "character": "Okarun",
+    "ja": "邪魔だぜ"
+  },
+  {
+    "file": "vo_hero_do00_dash_jump01.wav",
+    "character": "Okarun",
+    "ja": "ふっ"
+  },
+  {
+    "file": "vo_hero_do00_dash_landing01.wav",
+    "character": "Okarun",
+    "ja": "ふっ"
+  },
+  {
+    "file": "vo_hero_do00_dead01.wav",
+    "character": "Okarun",
+    "ja": "なれるぜ"
+  },
+  {
+    "file": "vo_hero_do00_dead02.wav",
+    "character": "Okarun",
+    "ja": "超なえるぜああああああ"
+  },
+  {
+    "file": "vo_hero_do00_dead03.wav",
+    "character": "Okarun",
+    "ja": "ああ、うつだ"
+  },
+  {
+    "file": "vo_hero_do00_debuff01.wav",
+    "character": "Okarun",
+    "ja": "なあいるぜー"
+  },
+  {
+    "file": "vo_hero_do00_debuff02.wav",
+    "character": "Okarun",
+    "ja": "そういうのめっちゃストレスなれるぜ"
+  },
+  {
+    "file": "vo_hero_do00_debuff03.wav",
+    "character": "Okarun",
+    "ja": "自分なんて全然役に立たねーぜ"
+  },
+  {
+    "file": "vo_hero_do00_event01.wav",
+    "character": "Okarun",
+    "ja": "なんだか騒がしいですね。もしかしたら、ゆうまが現れたのかもしれません!"
+  },
+  {
+    "file": "vo_hero_do00_event02.wav",
+    "character": "Okarun",
+    "ja": "あやせさんを誘ってみようかな"
+  },
+  {
+    "file": "vo_hero_do00_event03.wav",
+    "character": "Okarun",
+    "ja": "えっ?本当に行くんですか?例が出てきたらどうするんです?"
+  },
+  {
+    "file": "vo_hero_do00_gacha_result01.wav",
+    "character": "Okarun",
+    "ja": "なんなんですかこれはー!"
+  },
+  {
+    "file": "vo_hero_do00_gacha_result02.wav",
+    "character": "Okarun",
+    "ja": "まさかこれもユーマの一周!?"
+  },
+  {
+    "file": "vo_hero_do00_gacha_result03.wav",
+    "character": "Okarun",
+    "ja": "もらっていいんですか?"
+  },
+  {
+    "file": "vo_hero_do00_gacha_result04.wav",
+    "character": "Okarun",
+    "ja": "絶対すごいです!自分にはわかります!"
+  },
+  {
+    "file": "vo_hero_do00_gacha_result05.wav",
+    "character": "Okarun",
+    "ja": "なんだこれー!"
+  },
+  {
+    "file": "vo_hero_do00_gacha_start01.wav",
+    "character": "Okarun",
+    "ja": "な、なんですかこれは!"
+  },
+  {
+    "file": "vo_hero_do00_game_start01.wav",
+    "character": "Okarun",
+    "ja": "油断すんな 敵は目の前にいいぜ"
+  },
+  {
+    "file": "vo_hero_do00_game_start02.wav",
+    "character": "Okarun",
+    "ja": "ああ、よどよど帰りてるぞ"
+  },
+  {
+    "file": "vo_hero_do00_game_start03.wav",
+    "character": "Okarun",
+    "ja": "プレッシャーで圧倒するぜ"
+  },
+  {
+    "file": "vo_hero_do00_game_win01.wav",
+    "character": "Okarun",
+    "ja": "これがターボババーの力かよ、なれるぜ"
+  },
+  {
+    "file": "vo_hero_do00_home_start01.wav",
+    "character": "Okarun",
+    "ja": "おはようございます"
+  },
+  {
+    "file": "vo_hero_do00_home_start02.wav",
+    "character": "Okarun",
+    "ja": "今日も元気に行きましょう!"
+  },
+  {
+    "file": "vo_hero_do00_home_start03.wav",
+    "character": "Okarun",
+    "ja": "待ってましたよ!"
+  },
+  {
+    "file": "vo_hero_do00_inbox01.wav",
+    "character": "Okarun",
+    "ja": "これはまさか"
+  },
+  {
+    "file": "vo_hero_do00_inbox02.wav",
+    "character": "Okarun",
+    "ja": "こ、これは一体、何でしょうか!?"
+  },
+  {
+    "file": "vo_hero_do00_inbox03.wav",
+    "character": "Okarun",
+    "ja": "確認してみましょう!"
+  },
+  {
+    "file": "vo_hero_do00_jump01.wav",
+    "character": "Okarun",
+    "ja": "やっ"
+  },
+  {
+    "file": "vo_hero_do00_kill_enemy01.wav",
+    "character": "Okarun",
+    "ja": "誰狙ってんだ"
+  },
+  {
+    "file": "vo_hero_do00_kill_enemy02.wav",
+    "character": "Okarun",
+    "ja": "それ以上喋るな"
+  },
+  {
+    "file": "vo_hero_do00_kill_enemy03.wav",
+    "character": "Okarun",
+    "ja": "反射的に体が動いたぜ"
+  },
+  {
+    "file": "vo_hero_do00_kill_enemy04.wav",
+    "character": "Okarun",
+    "ja": "邪魔だからどっか行ってくれ"
+  },
+  {
+    "file": "vo_hero_do00_kill_enemy05.wav",
+    "character": "Okarun",
+    "ja": "テネーは自分を怒らせた"
+  },
+  {
+    "file": "vo_hero_do00_kill_enemy06.wav",
+    "character": "Okarun",
+    "ja": "おっと悪い"
+  },
+  {
+    "file": "vo_hero_do00_l_attack01.wav",
+    "character": "Okarun",
+    "ja": "なあえるぜ"
+  },
+  {
+    "file": "vo_hero_do00_l_attack02.wav",
+    "character": "Okarun",
+    "ja": "ゆるゆる"
+  },
+  {
+    "file": "vo_hero_do00_l_attack03.wav",
+    "character": "Okarun",
+    "ja": "許さねーぜー"
+  },
+  {
+    "file": "vo_hero_do00_l_attack04.wav",
+    "character": "Okarun",
+    "ja": "ぬるりゃ!"
+  },
+  {
+    "file": "vo_hero_do00_l_damage01.wav",
+    "character": "Okarun",
+    "ja": "これは"
+  },
+  {
+    "file": "vo_hero_do00_landing01.wav",
+    "character": "Okarun",
+    "ja": "と!"
+  },
+  {
+    "file": "vo_hero_do00_level_up01.wav",
+    "character": "Okarun",
+    "ja": "このことは、あやせさんには内緒でお願いします。知らないうちに強くなってたら、かっこいいじゃないですか!"
+  },
+  {
+    "file": "vo_hero_do00_level_up02.wav",
+    "character": "Okarun",
+    "ja": "いや、やりましたね!おめでとうございます!"
+  },
+  {
+    "file": "vo_hero_do00_level_up03.wav",
+    "character": "Okarun",
+    "ja": "自分がもっと強くなれれば、ジャシと友達になれるかもしれない"
+  },
+  {
+    "file": "vo_hero_do00_life_max01.wav",
+    "character": "Okarun",
+    "ja": "最高だぜ"
+  },
+  {
+    "file": "vo_hero_do00_life_max02.wav",
+    "character": "Okarun",
+    "ja": "くぅー!いかすぜ!"
+  },
+  {
+    "file": "vo_hero_do00_life_max03.wav",
+    "character": "Okarun",
+    "ja": "体力回復!"
+  },
+  {
+    "file": "vo_hero_do00_medal01.wav",
+    "character": "Okarun",
+    "ja": "光輝くこれは"
+  },
+  {
+    "file": "vo_hero_do00_medal02.wav",
+    "character": "Okarun",
+    "ja": "もっと強くなれそうです!"
+  },
+  {
+    "file": "vo_hero_do00_medal03.wav",
+    "character": "Okarun",
+    "ja": "フォーーーク"
+  },
+  {
+    "file": "vo_hero_do00_mission_clear01.wav",
+    "character": "Okarun",
+    "ja": "すごいです! 達成できたみたいですよ!"
+  },
+  {
+    "file": "vo_hero_do00_mission_clear02.wav",
+    "character": "Okarun",
+    "ja": "これも日々の筋トレの成果ですね!"
+  },
+  {
+    "file": "vo_hero_do00_mission_clear03.wav",
+    "character": "Okarun",
+    "ja": "お疲れ様です!さすがです!"
+  },
+  {
+    "file": "vo_hero_do00_other01.wav",
+    "character": "Okarun",
+    "ja": "ああ、なえるぜ"
+  },
+  {
+    "file": "vo_hero_do00_other02.wav",
+    "character": "Okarun",
+    "ja": "モモちゃん、危ないから離れないで"
+  },
+  {
+    "file": "vo_hero_do00_passive01.wav",
+    "character": "Okarun",
+    "ja": "前方注意だぜ"
+  },
+  {
+    "file": "vo_hero_do00_passive02.wav",
+    "character": "Okarun",
+    "ja": "いくぜ!"
+  },
+  {
+    "file": "vo_hero_do00_passive03.wav",
+    "character": "Okarun",
+    "ja": "邪魔すんなよ"
+  },
+  {
+    "file": "vo_hero_do00_pose01.wav",
+    "character": "Okarun",
+    "ja": "高倉です!よ、いいよろしくお願いします!"
+  },
+  {
+    "file": "vo_hero_do00_pose02.wav",
+    "character": "Okarun",
+    "ja": "友達からは、オカルンなんて呼ばれてたりします"
+  },
+  {
+    "file": "vo_hero_do00_pose03.wav",
+    "character": "Okarun",
+    "ja": "あの、すみません。あやせさん、見ませんでしたか?"
+  },
+  {
+    "file": "vo_hero_do00_pose04.wav",
+    "character": "Okarun",
+    "ja": "迷惑かけたらすみません!が、がんばります!"
+  },
+  {
+    "file": "vo_hero_do00_rank_down01.wav",
+    "character": "Okarun",
+    "ja": "いろんな強敵と戦ってきて、ちょっとは強くなれたって思ってたけど、全然だ。自分なんか全然!"
+  },
+  {
+    "file": "vo_hero_do00_rank_down02.wav",
+    "character": "Okarun",
+    "ja": "強すぎだよ!どうすがいいんだ?あんなの!"
+  },
+  {
+    "file": "vo_hero_do00_rank_down03.wav",
+    "character": "Okarun",
+    "ja": "今はそんなこと考えるより、自分自身を鍛える方が先だ!"
+  },
+  {
+    "file": "vo_hero_do00_rank_up01.wav",
+    "character": "Okarun",
+    "ja": "力になれて嬉しいです!この調子でいきましょう!"
+  },
+  {
+    "file": "vo_hero_do00_rank_up02.wav",
+    "character": "Okarun",
+    "ja": "お役に立てたようで良かったです!"
+  },
+  {
+    "file": "vo_hero_do00_rank_up03.wav",
+    "character": "Okarun",
+    "ja": "余裕だよ!今ならどんな理不尽なことをされても全てを許すことができる!なぜなら自分には、素晴らしい友達ができたからだ!"
+  },
+  {
+    "file": "vo_hero_do00_reaction01_01.wav",
+    "character": "Okarun",
+    "ja": "何かあったら自分に相談してください"
+  },
+  {
+    "file": "vo_hero_do00_reaction01_02.wav",
+    "character": "Okarun",
+    "ja": "必ず力になりますから!"
+  },
+  {
+    "file": "vo_hero_do00_reaction02_01.wav",
+    "character": "Okarun",
+    "ja": "すみません"
+  },
+  {
+    "file": "vo_hero_do00_reaction02_02.wav",
+    "character": "Okarun",
+    "ja": "自分の金玉をどこかで見ませんでしたか"
+  },
+  {
+    "file": "vo_hero_do00_reaction02_03.wav",
+    "character": "Okarun",
+    "ja": "あや、下ネタではなく"
+  },
+  {
+    "file": "vo_hero_do00_reaction04_01.wav",
+    "character": "Okarun",
+    "ja": "好きなのはわかってるんですよ!オカルトのこと!"
+  },
+  {
+    "file": "vo_hero_do00_reaction04_02.wav",
+    "character": "Okarun",
+    "ja": "ぜひこちらを読んでみてください!興味深い記事がたくさんあります!"
+  },
+  {
+    "file": "vo_hero_do00_reaction05_01.wav",
+    "character": "Okarun",
+    "ja": "わかるー!"
+  },
+  {
+    "file": "vo_hero_do00_reaction05_02.wav",
+    "character": "Okarun",
+    "ja": "あやせさん!どこ行ってたんですか?"
+  },
+  {
+    "file": "vo_hero_do00_reaction05_03.wav",
+    "character": "Okarun",
+    "ja": "ごめん、ちょっとやぼようでしたー"
+  },
+  {
+    "file": "vo_hero_do00_reaction05_04.wav",
+    "character": "Okarun",
+    "ja": "まあまあそう心配すんなって"
+  },
+  {
+    "file": "vo_hero_do00_reaction05_05.wav",
+    "character": "Okarun",
+    "ja": "クッ!"
+  },
+  {
+    "file": "vo_hero_do00_reaction05_06.wav",
+    "character": "Okarun",
+    "ja": "はは、またねー"
+  },
+  {
+    "file": "vo_hero_do00_reaction05_07.wav",
+    "character": "Okarun",
+    "ja": "あ、アイアンセさん!待ってくださーい!"
+  },
+  {
+    "file": "vo_hero_do00_reaction06.wav",
+    "character": "Okarun",
+    "ja": "アヤセさん、いったいどこにいるんでしょうか?"
+  },
+  {
+    "file": "vo_hero_do00_reaction07_01.wav",
+    "character": "Okarun",
+    "ja": "しまった!今日は内容日だったでしょうか!"
+  },
+  {
+    "file": "vo_hero_do00_reaction07_02.wav",
+    "character": "Okarun",
+    "ja": "あ、いや、その、火曜日にはある約束をしていて"
+  },
+  {
+    "file": "vo_hero_do00_reaction09_01.wav",
+    "character": "Okarun",
+    "ja": "自分だって、男です!"
+  },
+  {
+    "file": "vo_hero_do00_reaction09_02.wav",
+    "character": "Okarun",
+    "ja": "アイアセさんにはカッコイイって思われたいっす!"
+  },
+  {
+    "file": "vo_hero_do00_respown01.wav",
+    "character": "Okarun",
+    "ja": "腹立つぜ 自分の弱さによ"
+  },
+  {
+    "file": "vo_hero_do00_respown02.wav",
+    "character": "Okarun",
+    "ja": "やべぇことになってるなぁ"
+  },
+  {
+    "file": "vo_hero_do00_respown03.wav",
+    "character": "Okarun",
+    "ja": "ああ、だめだ。できる気がしねぇ"
+  },
+  {
+    "file": "vo_hero_do00_selected01.wav",
+    "character": "Okarun",
+    "ja": "昨日散々練習したんだ! 抜かりはない!"
+  },
+  {
+    "file": "vo_hero_do00_selected02.wav",
+    "character": "Okarun",
+    "ja": "覚悟を決めました!行きましょう!自分だって男です!"
+  },
+  {
+    "file": "vo_hero_do00_selected03.wav",
+    "character": "Okarun",
+    "ja": "ちょうど金取りが終わったところです"
+  },
+  {
+    "file": "vo_hero_do00_sp01.wav",
+    "character": "Okarun",
+    "ja": "ガッ、ガッ、ガッ、ガッ、ガッ"
+  },
+  {
+    "file": "vo_hero_do00_sp02.wav",
+    "character": "Okarun",
+    "ja": "のえるぜ"
+  },
+  {
+    "file": "vo_hero_do00_sp_end01.wav",
+    "character": "Okarun",
+    "ja": "体力がヤバくなってきた"
+  },
+  {
+    "file": "vo_hero_do00_sp_end02.wav",
+    "character": "Okarun",
+    "ja": "本気一回使っちまったぜ"
+  },
+  {
+    "file": "vo_hero_do00_sp_end03.wav",
+    "character": "Okarun",
+    "ja": "もう無理"
+  },
+  {
+    "file": "vo_hero_do00_sp_ready01.wav",
+    "character": "Okarun",
+    "ja": "全くよぉ…なあえるぜぇ"
+  },
+  {
+    "file": "vo_hero_do00_sp_start01.wav",
+    "character": "Okarun",
+    "ja": "本気だすぜ!"
+  },
+  {
+    "file": "vo_hero_do00_sp_start02.wav",
+    "character": "Okarun",
+    "ja": "本気だっす!"
+  },
+  {
+    "file": "vo_hero_do00_sp_start03.wav",
+    "character": "Okarun",
+    "ja": "本気出すぜ!"
+  },
+  {
+    "file": "vo_hero_do00_sp_start04.wav",
+    "character": "Okarun",
+    "ja": "本気だせるぜ!"
+  },
+  {
+    "file": "vo_hero_do00_sp_start05.wav",
+    "character": "Okarun",
+    "ja": "やっていいんだよなぁ行くぜ!"
+  },
+  {
+    "file": "vo_hero_do00_stan01.wav",
+    "character": "Okarun",
+    "ja": "ぬっ動けねぇ"
+  },
+  {
+    "file": "vo_hero_do00_taunt01.wav",
+    "character": "Okarun",
+    "ja": "はぁ、なえるぜ"
+  },
+  {
+    "file": "vo_hero_do00_thx_buff01.wav",
+    "character": "Okarun",
+    "ja": "ナイスアドバイス"
+  },
+  {
+    "file": "vo_hero_do00_thx_buff02.wav",
+    "character": "Okarun",
+    "ja": "すげー!力が溢れてくるぜ!"
+  },
+  {
+    "file": "vo_hero_do00_thx_buff03.wav",
+    "character": "Okarun",
+    "ja": "信じるしかねぇなぁ"
+  }
+]
