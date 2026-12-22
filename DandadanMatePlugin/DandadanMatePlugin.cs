@@ -97,6 +97,12 @@ namespace DandadanMatePlugin
         [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")]
         private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
         [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
@@ -226,6 +232,9 @@ namespace DandadanMatePlugin
         private Dictionary<string, float> cfgResSitBias = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private float cfgWinSitBias = 0f;
         private bool lastOnAppWin = false;
+        private bool cfgFallOnWindowMax = true;
+        private IntPtr trackedSitAppHwnd = IntPtr.Zero;
+        private bool fallAnimRunning = false;
         private Dictionary<string, float> cfgPerSitSpine = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitLLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitRLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -482,6 +491,7 @@ namespace DandadanMatePlugin
                         case "Enable3DTaskbarDepth": bool.TryParse(v, out cfgEnable3DTaskbarDepth); break;
                         case "StandYOffset": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgStandYOffset); break;
                         case "WinSitBias": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgWinSitBias); break;
+                        case "FallOnWindowMax": bool.TryParse(v, out cfgFallOnWindowMax); break;
                         case "FootPitch": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgFootPitch); break;
                         case "EnableRimLight": bool.TryParse(v, out cfgEnableRimLight); break;
                         case "RimIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimIntensity); break;
@@ -659,6 +669,7 @@ namespace DandadanMatePlugin
                     $"Enable3DTaskbarDepth={cfgEnable3DTaskbarDepth}",
                     $"StandYOffset={cfgStandYOffset.ToString(CultureInfo.InvariantCulture)}",
                     $"WinSitBias={cfgWinSitBias.ToString(CultureInfo.InvariantCulture)}",
+                    $"FallOnWindowMax={cfgFallOnWindowMax}",
                     $"FootPitch={cfgFootPitch.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableRimLight={cfgEnableRimLight}",
                     $"RimIntensity={cfgRimIntensity.ToString(CultureInfo.InvariantCulture)}",
@@ -2254,6 +2265,118 @@ namespace DandadanMatePlugin
             return changed;
         }
 
+        private IEnumerator WindowFallAndSplatCo()
+        {
+            if (fallAnimRunning) yield break;
+            fallAnimRunning = true;
+            var av = GetCurrentAvatarObject();
+            var anim = GetCurrentAvatarAnimator();
+            IntPtr hwnd = GetUnityHwnd();
+            if (av == null || anim == null || hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT wr))
+            {
+                fallAnimRunning = false;
+                yield break;
+            }
+
+            // 1. Release window sitting + play surprised reaction voice
+            foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
+            {
+                if (wh != null)
+                    wh.GetType().GetMethod("ForceExitWindowSitting", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.Invoke(wh, null);
+            }
+            if (cfgPlayVoiceWithAnim)
+            {
+                string ck = GetActiveCharacterKey();
+                if (ck == "momo") TryPlayWav("vo_hero_dm00_damage*.wav");
+                else if (ck == "okarun" || ck == "turbo") TryPlayWav("vo_hero_do00_damage*.wav");
+            }
+
+            RefreshMateAnimClips(anim);
+            AnimationClip flailClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("DRAGGING", StringComparison.OrdinalIgnoreCase) >= 0);
+            AnimationClip splatClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("WINDOW_LAY", StringComparison.OrdinalIgnoreCase) >= 0)
+                                   ?? cachedMateClips.FirstOrDefault(c => c != null && c.name.Equals("PET_SIT_06", StringComparison.OrdinalIgnoreCase));
+            AnimationClip recoverSit = cachedMateClips.FirstOrDefault(c => c != null && c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
+                                    ?? cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("PET_SIT", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            if (flailClip != null) PlayClipOnMain(flailClip, null, true);
+
+            // Set surprised / flailing expression
+            var proxy = av.GetComponentInChildren<VRM.VRMBlendShapeProxy>();
+            if (proxy != null)
+            {
+                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Sorrow), 1f);
+                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.O), 0.9f);
+            }
+
+            int winW = wr.Right - wr.Left;
+            int winH = wr.Bottom - wr.Top;
+            int winX = wr.Left;
+            float curY = wr.Top;
+
+            // Compute target taskbar Y for this monitor (use saved taskbar winY if on this monitor & low enough, else compute from work area)
+            float targetY = curY + 280f;
+            if (GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out _))
+            {
+                float estTbY = work.Bottom - winH + Mathf.RoundToInt(winH * 0.21f);
+                if (cfgHasSavedWinPos && cfgSavedWinY > work.Top + 150 && cfgSavedWinY < mon.Bottom)
+                    targetY = Mathf.Max(estTbY, cfgSavedWinY);
+                else
+                    targetY = estTbY;
+                if (targetY < curY + 80f)
+                {
+                    // If testing while already on the taskbar, lift up first so you can see the full fall & splat!
+                    curY = Mathf.Max(work.Top + 40, targetY - 340f);
+                    MoveWindow(hwnd, winX, Mathf.RoundToInt(curY), winW, winH, true);
+                }
+            }
+
+            // 2. Gravity freefall down to the taskbar
+            float vy = 120f;
+            float gravity = 4200f;
+            float fallTime = 0f;
+            while (curY < targetY && fallTime < 1.2f)
+            {
+                float dt = Mathf.Min(Time.deltaTime, 0.05f);
+                fallTime += dt;
+                vy += gravity * dt;
+                curY = Mathf.Min(targetY, curY + vy * dt);
+                MoveWindow(hwnd, winX, Mathf.RoundToInt(curY), winW, winH, true);
+                yield return null;
+            }
+            MoveWindow(hwnd, winX, Mathf.RoundToInt(targetY), winW, winH, true);
+
+            // 3. SPLAT on taskbar! Sprawled pose + bouncy squash-and-stretch
+            if (splatClip != null) PlayClipOnMain(splatClip, null, true);
+            Vector3 origScale = av.transform.localScale;
+            float splatDur = 0.28f;
+            float st = 0f;
+            while (st < splatDur)
+            {
+                st += Time.deltaTime;
+                float u = Mathf.Clamp01(st / splatDur);
+                // Fast squash to (1.24, 0.72) then elastic rebound back to (1, 1)
+                float squash = Mathf.Sin(u * 3.14159265f) * Mathf.Exp(-u * 1.4f);
+                float sx = 1f + 0.28f * squash;
+                float sy = 1f - 0.32f * squash;
+                av.transform.localScale = new Vector3(origScale.x * sx, origScale.y * sy, origScale.z * sx);
+                yield return null;
+            }
+            av.transform.localScale = origScale;
+
+            // Hold dizzy splat briefly on the taskbar
+            yield return new WaitForSeconds(0.75f);
+
+            // 4. Recover into a neat sitting pose on the taskbar + clear face expression
+            if (proxy != null)
+            {
+                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Sorrow), 0f);
+                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.O), 0f);
+            }
+            if (recoverSit != null) PlayClipOnMain(recoverSit, null, true);
+
+            fallAnimRunning = false;
+        }
+
         private IEnumerator RestoreSessionDelayedCo()
         {
             // Wait for avatar to finish spawning
@@ -3016,6 +3139,30 @@ namespace DandadanMatePlugin
                 postAvatarSwapReapplyTimer2 -= Time.deltaTime;
                 if (postAvatarSwapReapplyTimer2 <= 0f) delayedSwapFire = true;
             }
+            bool curOnAppWin = !string.IsNullOrEmpty(activeSitClipKey) && IsSittingOnAppWindow();
+            // Track app window while sitting on one; if it maximizes, minimizes, or closes -> fall & splat onto taskbar!
+            if (cfgFallOnWindowMax && !fallAnimRunning)
+            {
+                if (curOnAppWin)
+                {
+                    var whTrack = FindFirstObjectByType<AvatarWindowHandler>();
+                    if (whTrack != null && GetField(whTrack, "snappedHWND") is IntPtr sh && sh != IntPtr.Zero)
+                        trackedSitAppHwnd = sh;
+                }
+                else if (trackedSitAppHwnd != IntPtr.Zero)
+                {
+                    bool vanishedOrMaxed = !IsWindowVisible(trackedSitAppHwnd) || IsZoomed(trackedSitAppHwnd) || IsIconic(trackedSitAppHwnd);
+                    trackedSitAppHwnd = IntPtr.Zero;
+                    if (vanishedOrMaxed)
+                        StartCoroutine(WindowFallAndSplatCo());
+                }
+                if (trackedSitAppHwnd != IntPtr.Zero && (IsZoomed(trackedSitAppHwnd) || IsIconic(trackedSitAppHwnd) || !IsWindowVisible(trackedSitAppHwnd)))
+                {
+                    trackedSitAppHwnd = IntPtr.Zero;
+                    StartCoroutine(WindowFallAndSplatCo());
+                }
+            }
+
             // Pin AvatarWindowHandler.seatLocalAtSnap to each character's exact rest Hips height while sitting
             // (prevents MateEngineX's CalibrateSeatAnchorToDesktopY from drifting between 0.84..0.89 on drag/model swap!)
             if (!string.IsNullOrEmpty(activeSitClipKey))
@@ -3034,7 +3181,6 @@ namespace DandadanMatePlugin
                     }
                 }
             }
-            bool curOnAppWin = !string.IsNullOrEmpty(activeSitClipKey) && IsSittingOnAppWindow();
             bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire || (curOnAppWin != lastOnAppWin) ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
                                      !string.Equals(curModelKeyNow, lastActiveModelKey, StringComparison.OrdinalIgnoreCase);
@@ -3201,11 +3347,11 @@ namespace DandadanMatePlugin
                 if (r != null && isSittingNow && r.enabled) r.enabled = false;
             }
 
-            // Custom precision 3D Depth-Mask Taskbar Quad:
-            // Writes ONLY to the Z-buffer (Blend Zero One, ZWrite On, queue 1990) across the exact taskbar strip [0..tbPx].
-            // Anything in front of quadZ (knees, shins, shoes, hands) renders OVER the taskbar;
-            // anything behind quadZ (back skirt, hips, back hair) is hidden BEHIND the taskbar!
-            bool showDepthQuad = isSittingNow && !clipThisPose && !curOnAppWin && cfgEnable3DTaskbarDepth && Camera.main != null;
+            // Custom precision 3D Depth-Mask Quad (works on BOTH Taskbar AND App Windows!):
+            // Writes ONLY to the Z-buffer (Blend Zero One, ZWrite On, queue 1990) across [0..surfaceTopPx].
+            // Anything in front of quadZ (knees, shins, shoes, hands) renders OVER the taskbar/window;
+            // anything behind quadZ (back skirt, hips, back hair) is hidden BEHIND it!
+            bool showDepthQuad = isSittingNow && !clipThisPose && cfgEnable3DTaskbarDepth && Camera.main != null;
             if (showDepthQuad)
             {
                 if (taskbarDepthQuad == null)
@@ -3246,6 +3392,20 @@ namespace DandadanMatePlugin
                     if (!taskbarDepthQuad.activeSelf) taskbarDepthQuad.SetActive(true);
                     var cam = Camera.main;
                     float tbPx = Mathf.Max(1f, GetCurrentMonitorTaskbarPixels());
+                    // When sitting on an app window, align the 3D depth-mask top edge to that app window's top border!
+                    if (curOnAppWin)
+                    {
+                        var whSurf = FindFirstObjectByType<AvatarWindowHandler>();
+                        IntPtr uHwnd = GetUnityHwnd();
+                        if (whSurf != null && uHwnd != IntPtr.Zero &&
+                            GetField(whSurf, "snappedHWND") is IntPtr sh && sh != IntPtr.Zero &&
+                            GetWindowRect(sh, out RECT sr) && GetWindowRect(uHwnd, out RECT uwr))
+                        {
+                            float dpiY = (float)Screen.height / Mathf.Max(1, uwr.Bottom - uwr.Top);
+                            float appTopPx = (uwr.Bottom - sr.Top) * dpiY;
+                            if (appTopPx > 2f) tbPx = Mathf.Clamp(appTopPx, 2f, Screen.height);
+                        }
+                    }
                     float depthZ = GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey);
                     // Anchor plane depth at the avatar's center distance from camera + user Depth Z slider
                     float baseDist = Vector3.Dot(currAvatar.transform.position - cam.transform.position, cam.transform.forward);
@@ -3428,29 +3588,41 @@ namespace DandadanMatePlugin
             if (!showWindow) return;
             windowRect.width = 500f;
             windowRect.height = Mathf.Min(680f, Mathf.Max(340f, Screen.height - 20f));
-            // Sync menu counter-shift right in OnGUI so there is zero 1-frame lag when Unity OS window moves
+            // Sync menu counter-shift right in OnGUI so there is zero 1-frame lag when Unity OS window moves,
+            // AND clamp against physical monitor bounds so the grabbable header NEVER goes off-screen!
+            float minMenuX = 2f;
+            float minMenuY = 2f;
+            float maxMenuX = Mathf.Max(2f, Screen.width - windowRect.width - 2f);
+            float maxMenuY = Mathf.Max(2f, Screen.height - windowRect.height - 2f);
             IntPtr guiHwnd = GetUnityHwnd();
             if (guiHwnd != IntPtr.Zero && GetWindowRect(guiHwnd, out RECT guiWr))
             {
+                float dpiX = (float)Screen.width / Mathf.Max(1, guiWr.Right - guiWr.Left);
+                float dpiY = (float)Screen.height / Mathf.Max(1, guiWr.Bottom - guiWr.Top);
                 if (hasPrevWinPos && (guiWr.Left != prevWinLeft || guiWr.Top != prevWinTop))
                 {
-                    float dpiX = (float)Screen.width / Mathf.Max(1, guiWr.Right - guiWr.Left);
-                    float dpiY = (float)Screen.height / Mathf.Max(1, guiWr.Bottom - guiWr.Top);
                     windowRect.x -= (guiWr.Left - prevWinLeft) * dpiX;
                     windowRect.y -= (guiWr.Top - prevWinTop) * dpiY;
                 }
                 prevWinLeft = guiWr.Left;
                 prevWinTop = guiWr.Top;
                 hasPrevWinPos = true;
+                if (GetCurrentMonitorInfoEx(out RECT monR, out RECT workR, out _))
+                {
+                    minMenuX = Mathf.Max(minMenuX, (monR.Left - guiWr.Left) * dpiX + 6f);
+                    minMenuY = Mathf.Max(minMenuY, (monR.Top - guiWr.Top) * dpiY + 6f);
+                    maxMenuX = Mathf.Min(maxMenuX, (monR.Right - guiWr.Left) * dpiX - windowRect.width - 6f);
+                    maxMenuY = Mathf.Min(maxMenuY, (workR.Bottom - guiWr.Top) * dpiY - 60f);
+                }
             }
-            windowRect.x = Mathf.Clamp(windowRect.x, 2f, Mathf.Max(2f, Screen.width - windowRect.width - 2f));
-            windowRect.y = Mathf.Clamp(windowRect.y, 2f, Mathf.Max(2f, Screen.height - windowRect.height - 2f));
+            windowRect.x = Mathf.Clamp(windowRect.x, minMenuX, Mathf.Max(minMenuX, maxMenuX));
+            windowRect.y = Mathf.Clamp(windowRect.y, minMenuY, Mathf.Max(minMenuY, maxMenuY));
             GUI.DrawTexture(new Rect(windowRect.x - 2f, windowRect.y - 2f, windowRect.width + 4f, windowRect.height + 4f), borderStrokeTex);
             GUI.DrawTexture(windowRect, opaqueBgTex);
             GUI.DrawTexture(new Rect(windowRect.x, windowRect.y, windowRect.width, 36f), headerBgTex);
             windowRect = GUI.Window(88421, windowRect, DrawWindow, "");
-            windowRect.x = Mathf.Clamp(windowRect.x, 0f, Mathf.Max(0f, Screen.width - windowRect.width));
-            windowRect.y = Mathf.Clamp(windowRect.y, 0f, Mathf.Max(0f, Screen.height - windowRect.height));
+            windowRect.x = Mathf.Clamp(windowRect.x, minMenuX, Mathf.Max(minMenuX, maxMenuX));
+            windowRect.y = Mathf.Clamp(windowRect.y, minMenuY, Mathf.Max(minMenuY, maxMenuY));
         }
 
         private Texture2D GetOrCreateSpeechBubbleTex()
@@ -3664,6 +3836,12 @@ namespace DandadanMatePlugin
                         }
                         SaveConfig();
                     }
+                    GUILayout.BeginHorizontal();
+                    bool newFall = GUILayout.Toggle(cfgFallOnWindowMax, " Fall & Splat on Window Maximize");
+                    if (newFall != cfgFallOnWindowMax) { cfgFallOnWindowMax = newFall; SaveConfig(); }
+                    if (GUILayout.Button("Test Fall", GUILayout.Width(74)) && !fallAnimRunning)
+                        StartCoroutine(WindowFallAndSplatCo());
+                    GUILayout.EndHorizontal();
                     float sitVal = GetSavedSitYOffset(activeSitClipKey);
                     if (DrawSlider("Sit Y-Off", ref sitVal, -0.5f, 0.5f, 0f))
                     {
