@@ -262,6 +262,7 @@ namespace DandadanMatePlugin
         private ColorGrading customColorGrading;
         private Texture2D opaqueBgTex;
         private Texture2D headerBgTex;
+        private Texture2D speechBubbleTex;
         private Texture2D glassesMatCapTex;
         private Dictionary<string, string> sliderTextBufs = new Dictionary<string, string>();
 
@@ -2851,6 +2852,56 @@ namespace DandadanMatePlugin
             windowRect.y = Mathf.Clamp(windowRect.y, 0f, Mathf.Max(0f, Screen.height - windowRect.height));
         }
 
+        private Texture2D GetOrCreateSpeechBubbleTex()
+        {
+            if (speechBubbleTex != null) return speechBubbleTex;
+            int w = 256, h = 96;
+            speechBubbleTex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            speechBubbleTex.wrapMode = TextureWrapMode.Clamp;
+
+            float pad = 16f;        // outer glow margin in pixels
+            float radius = 16f;     // rounded corner radius
+            float halfW = w * 0.5f - pad - radius;
+            float halfH = h * 0.5f - pad - radius;
+
+            for (int y = 0; y < h; y++)
+            {
+                float py = Mathf.Abs(y - (h - 1) * 0.5f) - halfH;
+                for (int x = 0; x < w; x++)
+                {
+                    float px = Mathf.Abs(x - (w - 1) * 0.5f) - halfW;
+                    float qx = Mathf.Max(px, 0f);
+                    float qy = Mathf.Max(py, 0f);
+                    // Signed distance to rounded rectangle (negative = inside, 0 = border, positive = outside)
+                    float dist = Mathf.Sqrt(qx * qx + qy * qy) + Mathf.Min(Mathf.Max(px, py), 0f) - radius;
+
+                    Color col;
+                    if (dist <= -1.2f)
+                    {
+                        // Sleek dark slate interior
+                        col = new Color(0.08f, 0.10f, 0.14f, 0.94f);
+                    }
+                    else if (dist <= 0.8f)
+                    {
+                        // Soft crisp white rounded border
+                        float t = Mathf.Clamp01((dist + 1.2f) / 2.0f);
+                        col = Color.Lerp(new Color(0.08f, 0.10f, 0.14f, 0.94f), new Color(1f, 1f, 1f, 0.85f), t);
+                    }
+                    else
+                    {
+                        // Smooth soft white outer glow fading to 0 at edges
+                        float g = Mathf.Exp(-Mathf.Pow((dist - 0.8f) / 6.5f, 1.8f)) * 0.55f;
+                        // Fade to 0 cleanly near texture edge
+                        float edgeFade = Mathf.Clamp01(1f - (dist - 0.8f) / (pad - 1f));
+                        col = new Color(1f, 1f, 1f, g * edgeFade);
+                    }
+                    speechBubbleTex.SetPixel(x, y, col);
+                }
+            }
+            speechBubbleTex.Apply();
+            return speechBubbleTex;
+        }
+
         private void DrawSpeechBubble()
         {
             if (!cfgShowSpeechBubble || speechBubbleTimer <= 0f || string.IsNullOrEmpty(activeSpeechText) || avatarHidden)
@@ -2872,20 +2923,20 @@ namespace DandadanMatePlugin
 
             int fSize = Mathf.Clamp(Mathf.RoundToInt(cfgBubbleFontSize), 10, 36);
             float charW = fSize * 0.54f;
-            float bw = Mathf.Clamp(activeSpeechText.Length * charW + 30f, 150f, 380f);
-            int lines = Mathf.Max(1, Mathf.CeilToInt((activeSpeechText.Length * charW) / Mathf.Max(100f, bw - 24f)));
-            float bh = Mathf.Max(fSize + 20f, lines * (fSize + 5f) + 18f);
-            float bx = Mathf.Clamp(sp.x - bw * 0.5f, 8f, Mathf.Max(8f, Screen.width - bw - 8f));
+            float bw = Mathf.Clamp(activeSpeechText.Length * charW + 34f, 160f, 390f);
+            int lines = Mathf.Max(1, Mathf.CeilToInt((activeSpeechText.Length * charW) / Mathf.Max(100f, bw - 28f)));
+            float bh = Mathf.Max(fSize + 24f, lines * (fSize + 5f) + 20f);
+            float glowPad = 14f;
+            float bx = Mathf.Clamp(sp.x - bw * 0.5f, glowPad + 4f, Mathf.Max(glowPad + 4f, Screen.width - bw - glowPad - 4f));
             // Positive BubbleYOffset moves UP, negative moves DOWN (toward model)
-            float by = Mathf.Clamp((Screen.height - sp.y) - bh - cfgBubbleYOffset, 8f, Mathf.Max(8f, Screen.height - bh - 12f));
+            float by = Mathf.Clamp((Screen.height - sp.y) - bh - cfgBubbleYOffset, glowPad + 4f, Mathf.Max(glowPad + 4f, Screen.height - bh - glowPad - 4f));
 
-            Rect boxRect = new Rect(bx, by, bw, bh);
-            GUI.DrawTexture(boxRect, opaqueBgTex);
-            GUI.Box(boxRect, "");
+            Rect glowRect = new Rect(bx - glowPad, by - glowPad, bw + glowPad * 2f, bh + glowPad * 2f);
+            GUI.DrawTexture(glowRect, GetOrCreateSpeechBubbleTex());
 
             string coreTxt = cfgBubbleBold ? $"<b>{activeSpeechText}</b>" : activeSpeechText;
             string sizedTxt = $"<size={fSize}>{coreTxt}</size>";
-            Rect textRect = new Rect(bx + 10f, by + 6f, bw - 20f, bh - 12f);
+            Rect textRect = new Rect(bx + 12f, by + 8f, bw - 24f, bh - 16f);
 
             // Soft multi-tap text shadow with Falloff + Intensity via Rich Text (zero stripped GUIStyle setters!)
             float sInt = Mathf.Clamp01(cfgBubbleShadowIntensity);
