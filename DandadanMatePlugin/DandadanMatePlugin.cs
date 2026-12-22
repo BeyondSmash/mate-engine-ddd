@@ -150,6 +150,7 @@ namespace DandadanMatePlugin
         private GameObject taskbarDepthQuad = null;
         private Material taskbarDepthMat = null;
         private Dictionary<string, float> cfgPerSitDepthZ = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgPerSitDepthYaw = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private bool cfgEnable3DTaskbarDepth = true;
         private int currentMonitorIndex = 0;
 
@@ -568,6 +569,12 @@ namespace DandadanMatePlugin
                                 string pk = k.Substring("SitDepthZ_".Length).Trim();
                                 if (!string.IsNullOrEmpty(pk)) cfgPerSitDepthZ[pk] = dzVal;
                             }
+                            else if (k.StartsWith("SitDepthYaw_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float dyVal))
+                            {
+                                string pk = k.Substring("SitDepthYaw_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitDepthYaw[pk] = dyVal;
+                            }
                             else if (k.StartsWith("HeadMaxRot_", StringComparison.OrdinalIgnoreCase) &&
                                 float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float hmVal))
                             {
@@ -688,6 +695,8 @@ namespace DandadanMatePlugin
                     lines.Add($"SitClip_{kv.Key}={kv.Value}");
                 foreach (var kv in cfgPerSitDepthZ.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.0005f) lines.Add($"SitDepthZ_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgPerSitDepthYaw.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.05f) lines.Add($"SitDepthYaw_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelHeadMaxRot.OrderBy(x => x.Key))
                     lines.Add($"HeadMaxRot_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelSpineMaxRot.OrderBy(x => x.Key))
@@ -2954,6 +2963,7 @@ namespace DandadanMatePlugin
                     sliderTextBufs.Remove("Sit L-Leg");
                     sliderTextBufs.Remove("Sit R-Leg");
                     sliderTextBufs.Remove("Taskbar Depth Z");
+                    sliderTextBufs.Remove("Taskbar Depth Yaw");
                 }
             }
             else if (!string.IsNullOrEmpty(activeSitClipKey))
@@ -3139,11 +3149,15 @@ namespace DandadanMatePlugin
                     Vector3 tl = cam.ScreenToWorldPoint(new Vector3(0f, tbPx, planeDist));
 
                     Vector3 center = 0.25f * (bl + tr + br + tl);
-                    float widthW = Vector3.Distance(bl, br) * 1.2f;
-                    float heightW = Vector3.Distance(bl, tl);
+                    float widthW = Vector3.Distance(bl, br) * 1.6f;
+                    float heightW = Vector3.Distance(bl, tl) * 1.15f;
+                    float depthYaw = GetSavedSitBone(cfgPerSitDepthYaw, activeSitClipKey);
 
-                    taskbarDepthQuad.transform.position = center;
-                    taskbarDepthQuad.transform.rotation = cam.transform.rotation;
+                    // Pivot around the avatar's X on the taskbar plane so angling Yaw sweeps cleanly through left/right limbs
+                    Vector3 avScreen = cam.WorldToScreenPoint(currAvatar.transform.position);
+                    Vector3 avPivot = cam.ScreenToWorldPoint(new Vector3(avScreen.x, tbPx * 0.5f, planeDist));
+                    taskbarDepthQuad.transform.position = avPivot;
+                    taskbarDepthQuad.transform.rotation = Quaternion.AngleAxis(depthYaw, cam.transform.up) * cam.transform.rotation;
                     taskbarDepthQuad.transform.localScale = new Vector3(widthW, heightW, 1f);
                 }
             }
@@ -3541,9 +3555,15 @@ namespace DandadanMatePlugin
                     if (cfgEnable3DTaskbarDepth && !string.IsNullOrEmpty(activeSitClipKey))
                     {
                         float dzV = GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey);
-                        if (DrawSlider("Taskbar Depth Z", ref dzV, -0.35f, 0.35f, 0f))
+                        if (DrawSlider("Taskbar Depth Z", ref dzV, -1.0f, 1.0f, 0f))
                         {
                             SetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey, dzV);
+                            SaveConfig();
+                        }
+                        float dyV = GetSavedSitBone(cfgPerSitDepthYaw, activeSitClipKey);
+                        if (DrawSlider("Taskbar Depth Yaw", ref dyV, -60f, 60f, 0f))
+                        {
+                            SetSavedSitBone(cfgPerSitDepthYaw, activeSitClipKey, dyV);
                             SaveConfig();
                         }
                     }
