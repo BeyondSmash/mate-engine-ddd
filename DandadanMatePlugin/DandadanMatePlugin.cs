@@ -1945,18 +1945,7 @@ namespace DandadanMatePlugin
             return cam.ScreenToWorldPoint(new Vector3(Screen.width * 0.5f, tbPx, depth)).y;
         }
 
-        private float GetWinYCompensation()
-        {
-            float curTbY = GetTaskbarWorldY();
-            if (float.IsNaN(curTbY)) return 0f;
-            if (float.IsNaN(cfgRefTaskbarWorldY))
-            {
-                cfgRefTaskbarWorldY = curTbY;
-                SaveConfig();
-                return 0f;
-            }
-            return curTbY - cfgRefTaskbarWorldY;
-        }
+        private float GetWinYCompensation() => 0f;
 
         private float GetResSitBias()
         {
@@ -2995,16 +2984,13 @@ namespace DandadanMatePlugin
                 postAvatarSwapReapplyTimer -= Time.deltaTime;
                 if (postAvatarSwapReapplyTimer <= 0f) delayedSwapFire = true;
             }
-            float curTbWorldY = !string.IsNullOrEmpty(activeSitClipKey) ? GetTaskbarWorldY() : float.NaN;
-            bool tbWinYShifted = !float.IsNaN(curTbWorldY) && (float.IsNaN(lastAppliedTbWorldY) || Mathf.Abs(curTbWorldY - lastAppliedTbWorldY) > 0.001f);
-            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire || tbWinYShifted ||
+            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
                                      !string.Equals(curModelKeyNow, lastActiveModelKey, StringComparison.OrdinalIgnoreCase);
             if (modelOrSitChanged)
             {
                 lastSitClipKey = activeSitClipKey;
                 lastActiveModelKey = curModelKeyNow;
-                if (!float.IsNaN(curTbWorldY)) lastAppliedTbWorldY = curTbWorldY;
                 if (!string.IsNullOrEmpty(activeSitClipKey))
                 {
                     float poseOff = GetSavedSitYOffset(activeSitClipKey);
@@ -3371,6 +3357,21 @@ namespace DandadanMatePlugin
             if (!showWindow) return;
             windowRect.width = 500f;
             windowRect.height = Mathf.Min(680f, Mathf.Max(340f, Screen.height - 20f));
+            // Sync menu counter-shift right in OnGUI so there is zero 1-frame lag when Unity OS window moves
+            IntPtr guiHwnd = GetUnityHwnd();
+            if (guiHwnd != IntPtr.Zero && GetWindowRect(guiHwnd, out RECT guiWr))
+            {
+                if (hasPrevWinPos && (guiWr.Left != prevWinLeft || guiWr.Top != prevWinTop))
+                {
+                    float dpiX = (float)Screen.width / Mathf.Max(1, guiWr.Right - guiWr.Left);
+                    float dpiY = (float)Screen.height / Mathf.Max(1, guiWr.Bottom - guiWr.Top);
+                    windowRect.x -= (guiWr.Left - prevWinLeft) * dpiX;
+                    windowRect.y -= (guiWr.Top - prevWinTop) * dpiY;
+                }
+                prevWinLeft = guiWr.Left;
+                prevWinTop = guiWr.Top;
+                hasPrevWinPos = true;
+            }
             windowRect.x = Mathf.Clamp(windowRect.x, 2f, Mathf.Max(2f, Screen.width - windowRect.width - 2f));
             windowRect.y = Mathf.Clamp(windowRect.y, 2f, Mathf.Max(2f, Screen.height - windowRect.height - 2f));
             GUI.DrawTexture(new Rect(windowRect.x - 2f, windowRect.y - 2f, windowRect.width + 4f, windowRect.height + 4f), borderStrokeTex);
