@@ -2978,6 +2978,11 @@ namespace DandadanMatePlugin
                 lastAvatarInstanceId = curAvatarId;
                 postAvatarSwapReapplyTimer = 0.30f;  // pass 1 after VRMLoader spawn
                 postAvatarSwapReapplyTimer2 = 1.00f; // pass 2 after SaveLoadHandler / AvatarWindowHandler settle
+                foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
+                {
+                    if (wh != null)
+                        wh.GetType().GetMethod("CacheRigRefs", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.Invoke(wh, null);
+                }
             }
             bool delayedSwapFire = false;
             if (postAvatarSwapReapplyTimer > 0f)
@@ -2989,6 +2994,21 @@ namespace DandadanMatePlugin
             {
                 postAvatarSwapReapplyTimer2 -= Time.deltaTime;
                 if (postAvatarSwapReapplyTimer2 <= 0f) delayedSwapFire = true;
+            }
+
+            // Lock AvatarWindowHandler's seatLocalAtSnap to a deterministic constant (0, 0.45, 0) while sitting
+            // so switching models or re-dragging onto the taskbar NEVER introduces random bounding-box Y drift!
+            if (!string.IsNullOrEmpty(activeSitClipKey))
+            {
+                foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
+                {
+                    if (wh != null && GetField(wh, "wasSitting") is bool wsLock && wsLock)
+                    {
+                        SetField(wh, "seatLocalAtSnap", new Vector3(0f, 0.45f, 0f));
+                        SetField(wh, "seatCalibrated", true);
+                        SetField(wh, "_postSettleRecalib", false);
+                    }
+                }
             }
             bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
