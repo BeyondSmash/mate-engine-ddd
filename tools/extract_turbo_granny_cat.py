@@ -221,8 +221,8 @@ def main():
         target_dir = np.array([float(side_sign), 0.0, 0.0], dtype=np.float64)
         R = rot_matrix_from_a_to_b(axis, target_dir)
 
-        # Anchor shoulder cleanly into torso side at (side_sign * 0.088, sh_pt[1], -0.025)
-        anchor = np.array([side_sign * 0.088, float(sh_pt[1]) + 0.005, -0.025], dtype=np.float64)
+        # Anchor shoulder slightly deeper into torso side (0.072) so clavicle blend stays seamless
+        anchor = np.array([side_sign * 0.072, float(sh_pt[1]) + 0.005, -0.025], dtype=np.float64)
         rel = (pts - sh_pt) @ R.T
         # Shorten length along X (arm axis) by 0.52x while preserving paw thickness in Y/Z
         rel[:, 0] *= 0.52
@@ -337,7 +337,22 @@ def main():
         new_tri_mats = np.zeros(len(new_tris), dtype=np.int32)
         part_of_vert = np.concatenate([part_of_vert, np.array(cap_parts, dtype=object)])
 
-    # Re-ground bottom at Y=0 and normalize final height to 1.35m (matches MateEngineX VRM camera/taskbar framing!)
+    # Pitch head forward an extra 18 deg around neck pivot so she looks straight ahead instead of upward
+    if head_verts:
+        h_idx = np.array(head_verts, dtype=np.int32)
+        neck_piv = np.array([0.0, float(0.5 * (l_sh[1] + r_sh[1])) + 0.045, float(0.5 * (l_sh[2] + r_sh[2]))], dtype=np.float64)
+        hp = np.radians(18.0)
+        ch, sh_s = np.cos(hp), np.sin(hp)
+        rel_h = new_verts[h_idx] - neck_piv
+        hy, hz = rel_h[:, 1].copy(), rel_h[:, 2].copy()
+        rel_h[:, 1] = hy * ch - hz * sh_s
+        rel_h[:, 2] = hy * sh_s + hz * ch
+        new_verts[h_idx] = rel_h + neck_piv
+        nhy, nhz = new_normals[h_idx, 1].copy(), new_normals[h_idx, 2].copy()
+        new_normals[h_idx, 1] = nhy * ch - nhz * sh_s
+        new_normals[h_idx, 2] = nhy * sh_s + nhz * ch
+
+    # Re-ground bottom at Y=0 and normalize final height to 0.58m (true Maneki-neko cat scale vs Momo's 1.625m!)
     min_y_final = float(new_verts[:, 1].min())
     new_verts[:, 1] -= min_y_final
     l_sh[1] -= min_y_final; l_tip[1] -= min_y_final
@@ -345,7 +360,7 @@ def main():
     l_hip[1] -= min_y_final; l_foot[1] -= min_y_final
     r_hip[1] -= min_y_final; r_foot[1] -= min_y_final
 
-    FINAL_VRM_HEIGHT = 1.35
+    FINAL_VRM_HEIGHT = 0.58
     cur_h = max(1e-4, float(new_verts[:, 1].max() - new_verts[:, 1].min()))
     k_final = FINAL_VRM_HEIGHT / cur_h
     new_verts *= k_final
@@ -422,25 +437,29 @@ def main():
             set_w(vi, 0, 1.0)  # Hips
         elif p == "left_arm":
             t = (l_sh[0] - x) / max(1e-4, l_sh[0] - l_tip[0])
-            if t < 0.35:
-                set_w(vi, 5, 1.0)  # LeftArm
-            elif t < 0.65:
-                f = smoothstep((t - 0.35) / 0.30)
+            if t < 0.38:
+                # Smoothly blend proximal shoulder into Spine1 (clavicle/chest) so there's no hard crease
+                f = smoothstep(t / 0.38)
+                set_w(vi, 2, (1.0 - f) * 0.85, 5, 0.15 + f * 0.85)
+            elif t < 0.68:
+                f = smoothstep((t - 0.38) / 0.30)
                 set_w(vi, 5, 1.0 - f, 6, f)  # LeftArm -> LeftForeArm
-            elif t < 0.85:
-                f = smoothstep((t - 0.65) / 0.20)
+            elif t < 0.86:
+                f = smoothstep((t - 0.68) / 0.18)
                 set_w(vi, 6, 1.0 - f, 7, f)  # LeftForeArm -> LeftHand
             else:
                 set_w(vi, 7, 1.0)  # LeftHand
         elif p == "right_arm":
             t = (x - r_sh[0]) / max(1e-4, r_tip[0] - r_sh[0])
-            if t < 0.35:
-                set_w(vi, 8, 1.0)  # RightArm
-            elif t < 0.65:
-                f = smoothstep((t - 0.35) / 0.30)
+            if t < 0.38:
+                # Smoothly blend proximal shoulder into Spine1 (clavicle/chest) so there's no hard crease
+                f = smoothstep(t / 0.38)
+                set_w(vi, 2, (1.0 - f) * 0.85, 8, 0.15 + f * 0.85)
+            elif t < 0.68:
+                f = smoothstep((t - 0.38) / 0.30)
                 set_w(vi, 8, 1.0 - f, 9, f)  # RightArm -> RightForeArm
-            elif t < 0.85:
-                f = smoothstep((t - 0.65) / 0.20)
+            elif t < 0.86:
+                f = smoothstep((t - 0.68) / 0.18)
                 set_w(vi, 9, 1.0 - f, 10, f)  # RightForeArm -> RightHand
             else:
                 set_w(vi, 10, 1.0)  # RightHand

@@ -1857,9 +1857,16 @@ namespace DandadanMatePlugin
             if (string.IsNullOrEmpty(sitClipKey)) return cfgSitYOffset + bias;
             string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
-            // 1. Exact resolution + model + pose (already calibrated for this res -> no double bias)
+            // 1. Exact resolution + model + pose
             if (cfgPerSitYOffsets.TryGetValue($"{res}__{mk}__{sitClipKey}", out float resModelVal))
                 return resModelVal + bias;
+            // Small cat model should NOT inherit human Momo/Okarun's negative sitting Y offsets
+            if (mk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (cfgPerSitYOffsets.TryGetValue($"{mk}__{sitClipKey}", out float catVal))
+                    return catVal + bias;
+                return 0.08f + bias;
+            }
             // 2. Exact resolution + base pose
             if (cfgPerSitYOffsets.TryGetValue($"{res}__{sitClipKey}", out float resBaseVal))
                 return resBaseVal + bias;
