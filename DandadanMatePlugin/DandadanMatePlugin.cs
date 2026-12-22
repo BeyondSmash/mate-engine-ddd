@@ -224,6 +224,8 @@ namespace DandadanMatePlugin
         private bool cfgHasSavedSitYOffset = false;
         private Dictionary<string, float> cfgPerSitYOffsets = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgResSitBias = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private float cfgWinSitBias = 0f;
+        private bool lastOnAppWin = false;
         private Dictionary<string, float> cfgPerSitSpine = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitLLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitRLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -479,6 +481,7 @@ namespace DandadanMatePlugin
                         case "ClipBehindTaskbar": bool.TryParse(v, out cfgClipBehindTaskbar); break;
                         case "Enable3DTaskbarDepth": bool.TryParse(v, out cfgEnable3DTaskbarDepth); break;
                         case "StandYOffset": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgStandYOffset); break;
+                        case "WinSitBias": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgWinSitBias); break;
                         case "FootPitch": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgFootPitch); break;
                         case "EnableRimLight": bool.TryParse(v, out cfgEnableRimLight); break;
                         case "RimIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimIntensity); break;
@@ -655,6 +658,7 @@ namespace DandadanMatePlugin
                     $"ClipBehindTaskbar={cfgClipBehindTaskbar}",
                     $"Enable3DTaskbarDepth={cfgEnable3DTaskbarDepth}",
                     $"StandYOffset={cfgStandYOffset.ToString(CultureInfo.InvariantCulture)}",
+                    $"WinSitBias={cfgWinSitBias.ToString(CultureInfo.InvariantCulture)}",
                     $"FootPitch={cfgFootPitch.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableRimLight={cfgEnableRimLight}",
                     $"RimIntensity={cfgRimIntensity.ToString(CultureInfo.InvariantCulture)}",
@@ -1947,10 +1951,32 @@ namespace DandadanMatePlugin
 
         private float GetWinYCompensation() => 0f;
 
+        private bool IsSittingOnAppWindow()
+        {
+            try
+            {
+                var wh = FindFirstObjectByType<AvatarWindowHandler>();
+                if (wh == null) return false;
+                if (!(GetField(wh, "wasSitting") is bool ws && ws)) return false;
+                if (GetField(wh, "snappedHWND") is IntPtr sh && sh != IntPtr.Zero && GetWindowRect(sh, out RECT sr))
+                {
+                    if (GetCurrentMonitorInfoEx(out _, out RECT work, out _))
+                    {
+                        // Sitting on an app window if its top edge is clearly above the taskbar top (work.Bottom)
+                        return sr.Top < work.Bottom - 25;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private float GetResSitBias()
         {
             string res = GetResolutionProfileKey();
-            return cfgResSitBias.TryGetValue(res, out float b) ? b : 0f;
+            float b = cfgResSitBias.TryGetValue(res, out float rb) ? rb : 0f;
+            if (IsSittingOnAppWindow()) b += cfgWinSitBias;
+            return b;
         }
 
         private float GetSavedSitYOffset(string sitClipKey)
@@ -3008,13 +3034,15 @@ namespace DandadanMatePlugin
                     }
                 }
             }
-            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire ||
+            bool curOnAppWin = !string.IsNullOrEmpty(activeSitClipKey) && IsSittingOnAppWindow();
+            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire || (curOnAppWin != lastOnAppWin) ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
                                      !string.Equals(curModelKeyNow, lastActiveModelKey, StringComparison.OrdinalIgnoreCase);
             if (modelOrSitChanged)
             {
                 lastSitClipKey = activeSitClipKey;
                 lastActiveModelKey = curModelKeyNow;
+                lastOnAppWin = curOnAppWin;
                 if (!string.IsNullOrEmpty(activeSitClipKey))
                 {
                     float poseOff = GetSavedSitYOffset(activeSitClipKey);
@@ -3177,7 +3205,7 @@ namespace DandadanMatePlugin
             // Writes ONLY to the Z-buffer (Blend Zero One, ZWrite On, queue 1990) across the exact taskbar strip [0..tbPx].
             // Anything in front of quadZ (knees, shins, shoes, hands) renders OVER the taskbar;
             // anything behind quadZ (back skirt, hips, back hair) is hidden BEHIND the taskbar!
-            bool showDepthQuad = isSittingNow && !clipThisPose && cfgEnable3DTaskbarDepth && Camera.main != null;
+            bool showDepthQuad = isSittingNow && !clipThisPose && !curOnAppWin && cfgEnable3DTaskbarDepth && Camera.main != null;
             if (showDepthQuad)
             {
                 if (taskbarDepthQuad == null)
@@ -3611,14 +3639,25 @@ namespace DandadanMatePlugin
                     if (sitSlider.maxValue < 2.0f) sitSlider.maxValue = 2.0f;
                     if (!sitOffsetInitialized) { liveSitYOffset = cfgHasSavedSitYOffset ? cfgSitYOffset : sitSlider.value; sitOffsetInitialized = true; }
                     bool hasSitPose = !string.IsNullOrEmpty(activeSitClipKey);
+                    bool onAppWin = IsSittingOnAppWindow();
                     GUILayout.Label(hasSitPose
-                        ? $"<color=#BAE6FD>Active [{GetResolutionProfileKey()}]: <b>{GetActiveModelKey()}</b> / <b>{activeSitClipKey}</b></color>"
+                        ? $"<color=#BAE6FD>Active [{GetResolutionProfileKey()}{(onAppWin ? " | Window" : " | Taskbar")}]: <b>{GetActiveModelKey()}</b> / <b>{activeSitClipKey}</b></color>"
                         : $"<color=#94A3B8>Sit Pose [{GetResolutionProfileKey()}]: None (default fallback)</color>");
-                    float resBias = GetResSitBias();
+                    string resKeyNow = GetResolutionProfileKey();
+                    float resBias = cfgResSitBias.TryGetValue(resKeyNow, out float rbNow) ? rbNow : 0f;
                     if (DrawSlider("Res Y Bias", ref resBias, -0.5f, 0.5f, 0f))
                     {
-                        cfgResSitBias[GetResolutionProfileKey()] = resBias;
+                        cfgResSitBias[resKeyNow] = resBias;
                         if (hasSitPose)
+                        {
+                            ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
+                            sliderTextBufs.Remove("Sit Y-Off");
+                        }
+                        SaveConfig();
+                    }
+                    if (DrawSlider("Win Sit Bias", ref cfgWinSitBias, -0.35f, 0.35f, 0f))
+                    {
+                        if (hasSitPose && onAppWin)
                         {
                             ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
                             sliderTextBufs.Remove("Sit Y-Off");
