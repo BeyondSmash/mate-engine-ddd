@@ -348,6 +348,7 @@ namespace DandadanMatePlugin
             voiceSource.spatialBlend = 0f;
 
             // Apply startup audio overrides immediately before PlayStartupDelayed fires
+            LoadVoiceTranscripts();
             ApplyAudioSettings();
             StartCoroutine(InitialSetupCo());
         }
@@ -363,7 +364,12 @@ namespace DandadanMatePlugin
             ApplyOpacity();
             ApplyAudioSettings();
             UnlockAvatarScaleLimits();
-            LoadVoiceTranscripts();
+            if (!cfgMuteStartupSound)
+            {
+                string spath = GetEffectiveStartupAudioPath();
+                if (!string.IsNullOrEmpty(spath))
+                    ShowVoiceBubbleForPath(spath, loadedCustomStartupClip != null ? loadedCustomStartupClip.length : 3.0f);
+            }
             StartCoroutine(RestoreSessionDelayedCo());
             if (cfgHasSavedSitYOffset)
             {
