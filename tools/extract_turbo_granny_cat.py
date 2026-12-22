@@ -315,7 +315,9 @@ def main():
             center_vi = len(new_verts) + len(cap_verts)
             cap_verts.append(ctr)
             cap_norms.append(np.array([0.0, 0.0, -1.0], dtype=np.float64))
-            cap_uvs.append(np.array([0.55, 0.54], dtype=np.float32))
+            # Use exact mean UV of the surrounding rim vertices so the cap blends seamlessly with zero texture artifact
+            rim_uv_mean = new_uv0[ordered_v].mean(axis=0).astype(np.float32)
+            cap_uvs.append(rim_uv_mean)
             cap_parts.append("torso")
             for k in range(len(ordered_v)):
                 v0 = ordered_v[k]

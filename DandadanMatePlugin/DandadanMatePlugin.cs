@@ -216,6 +216,9 @@ namespace DandadanMatePlugin
         private Dictionary<string, float> cfgPerSitLLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitRLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, bool> cfgPerSitClip = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgModelHeadMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgModelHeadPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgModelBodyPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private bool cfgClipBehindTaskbar = true;
         private HashSet<string> cfgExcludedAnims = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private HashSet<string> cfgExcludedAnimsMale = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -545,6 +548,24 @@ namespace DandadanMatePlugin
                                 string pk = k.Substring("SitClip_".Length).Trim();
                                 if (!string.IsNullOrEmpty(pk)) cfgPerSitClip[pk] = scVal;
                             }
+                            else if (k.StartsWith("HeadMaxRot_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float hmVal))
+                            {
+                                string mk = k.Substring("HeadMaxRot_".Length).Trim();
+                                if (!string.IsNullOrEmpty(mk)) cfgModelHeadMaxRot[mk] = hmVal;
+                            }
+                            else if (k.StartsWith("HeadPitch_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float hpVal))
+                            {
+                                string mk = k.Substring("HeadPitch_".Length).Trim();
+                                if (!string.IsNullOrEmpty(mk)) cfgModelHeadPitch[mk] = hpVal;
+                            }
+                            else if (k.StartsWith("BodyPitch_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float bpVal))
+                            {
+                                string mk = k.Substring("BodyPitch_".Length).Trim();
+                                if (!string.IsNullOrEmpty(mk)) cfgModelBodyPitch[mk] = bpVal;
+                            }
                             break;
                     }
                 }
@@ -637,6 +658,12 @@ namespace DandadanMatePlugin
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitRLeg_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitClip.OrderBy(x => x.Key))
                     lines.Add($"SitClip_{kv.Key}={kv.Value}");
+                foreach (var kv in cfgModelHeadMaxRot.OrderBy(x => x.Key))
+                    lines.Add($"HeadMaxRot_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgModelHeadPitch.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"HeadPitch_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgModelBodyPitch.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"BodyPitch_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 if (cfgHasSavedWinPos)
                 {
                     lines.Add($"SavedWinX={cfgSavedWinX}");
@@ -1926,6 +1953,27 @@ namespace DandadanMatePlugin
             return up.Contains("SIT_06") || up.Contains("LAY");
         }
 
+        private float GetModelHeadMaxRot()
+        {
+            string mk = GetActiveModelKey();
+            if (cfgModelHeadMaxRot.TryGetValue(mk, out float v)) return v;
+            return mk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0 ? 22f : 90f;
+        }
+
+        private float GetModelHeadPitch()
+        {
+            string mk = GetActiveModelKey();
+            if (cfgModelHeadPitch.TryGetValue(mk, out float v)) return v;
+            return mk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0 ? 12f : 0f;
+        }
+
+        private float GetModelBodyPitch()
+        {
+            string mk = GetActiveModelKey();
+            if (cfgModelBodyPitch.TryGetValue(mk, out float v)) return v;
+            return 0f;
+        }
+
         private void ApplySitYOffsetDirect(float val)
         {
             var sitSlider = GetSitYOffsetSlider();
@@ -2993,6 +3041,39 @@ namespace DandadanMatePlugin
                 }
                 catch { }
             }
+
+            // Per-model Head/Neck rotation gate + default Head/Body pitch
+            if (anim != null)
+            {
+                try
+                {
+                    float maxHeadDeg = GetModelHeadMaxRot();
+                    if (maxHeadDeg < 89.5f)
+                    {
+                        Transform neck = anim.GetBoneTransform(HumanBodyBones.Neck);
+                        Transform head = anim.GetBoneTransform(HumanBodyBones.Head);
+                        if (neck != null)
+                            neck.localRotation = Quaternion.RotateTowards(Quaternion.identity, neck.localRotation, maxHeadDeg * 0.45f);
+                        if (head != null)
+                            head.localRotation = Quaternion.RotateTowards(Quaternion.identity, head.localRotation, maxHeadDeg);
+                    }
+                    float headPitch = GetModelHeadPitch();
+                    if (Mathf.Abs(headPitch) > 0.01f)
+                    {
+                        Transform head = anim.GetBoneTransform(HumanBodyBones.Head);
+                        if (head != null)
+                            head.rotation = Quaternion.AngleAxis(headPitch, currAvatar.transform.right) * head.rotation;
+                    }
+                    float bodyPitch = GetModelBodyPitch();
+                    if (Mathf.Abs(bodyPitch) > 0.01f)
+                    {
+                        Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+                        if (hips != null)
+                            hips.rotation = Quaternion.AngleAxis(bodyPitch, currAvatar.transform.right) * hips.rotation;
+                    }
+                }
+                catch { }
+            }
         }
 
         private void OnGUI()
@@ -3266,6 +3347,26 @@ namespace DandadanMatePlugin
                 }
                 if (DrawSlider("Foot Pitch", ref cfgFootPitch, -30f, 30f, 0f))
                     SaveConfig();
+                string activeMk = GetActiveModelKey();
+                bool isCatModel = activeMk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0;
+                float headMaxRot = GetModelHeadMaxRot();
+                if (DrawSlider("Head Rot Max", ref headMaxRot, 0f, 90f, isCatModel ? 22f : 90f))
+                {
+                    cfgModelHeadMaxRot[activeMk] = headMaxRot;
+                    SaveConfig();
+                }
+                float headPitch = GetModelHeadPitch();
+                if (DrawSlider("Head Pitch", ref headPitch, -45f, 45f, isCatModel ? 12f : 0f))
+                {
+                    cfgModelHeadPitch[activeMk] = headPitch;
+                    SaveConfig();
+                }
+                float bodyPitch = GetModelBodyPitch();
+                if (DrawSlider("Body Pitch", ref bodyPitch, -45f, 45f, 0f))
+                {
+                    cfgModelBodyPitch[activeMk] = bodyPitch;
+                    SaveConfig();
+                }
                 GUILayout.EndVertical();
 
                 GUILayout.Space(4);
