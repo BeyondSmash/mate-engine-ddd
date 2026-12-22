@@ -2978,11 +2978,6 @@ namespace DandadanMatePlugin
                 lastAvatarInstanceId = curAvatarId;
                 postAvatarSwapReapplyTimer = 0.30f;  // pass 1 after VRMLoader spawn
                 postAvatarSwapReapplyTimer2 = 1.00f; // pass 2 after SaveLoadHandler / AvatarWindowHandler settle
-                foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
-                {
-                    if (wh != null)
-                        wh.GetType().GetMethod("CacheRigRefs", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.Invoke(wh, null);
-                }
             }
             bool delayedSwapFire = false;
             if (postAvatarSwapReapplyTimer > 0f)
@@ -2994,21 +2989,6 @@ namespace DandadanMatePlugin
             {
                 postAvatarSwapReapplyTimer2 -= Time.deltaTime;
                 if (postAvatarSwapReapplyTimer2 <= 0f) delayedSwapFire = true;
-            }
-
-            // Lock AvatarWindowHandler's seatLocalAtSnap to a deterministic constant (0, 0.45, 0) while sitting
-            // so switching models or re-dragging onto the taskbar NEVER introduces random bounding-box Y drift!
-            if (!string.IsNullOrEmpty(activeSitClipKey))
-            {
-                foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
-                {
-                    if (wh != null && GetField(wh, "wasSitting") is bool wsLock && wsLock)
-                    {
-                        SetField(wh, "seatLocalAtSnap", new Vector3(0f, 0.45f, 0f));
-                        SetField(wh, "seatCalibrated", true);
-                        SetField(wh, "_postSettleRecalib", false);
-                    }
-                }
             }
             bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
@@ -3027,6 +3007,17 @@ namespace DandadanMatePlugin
                     sliderTextBufs.Remove("Sit R-Leg");
                     sliderTextBufs.Remove("Taskbar Depth Z");
                     sliderTextBufs.Remove("Taskbar Depth Yaw");
+                    try
+                    {
+                        var wh0 = FindFirstObjectByType<AvatarWindowHandler>();
+                        IntPtr h0 = GetUnityHwnd();
+                        int wy = (h0 != IntPtr.Zero && GetWindowRect(h0, out RECT r0)) ? r0.Top : -1;
+                        object sls = wh0 != null ? GetField(wh0, "seatLocalAtSnap") : null;
+                        object ws0 = wh0 != null ? GetField(wh0, "wasSitting") : null;
+                        object sop = wh0 != null ? GetField(wh0, "seatOffsetPx") : null;
+                        DandadanBootstrap.Log($"SitDiag: mk={curModelKeyNow} pose={activeSitClipKey} poseOff={poseOff:F3} winY={wy} avY={currAvatar.transform.position.y:F3} sc={currAvatar.transform.localScale.y:F3} ws={ws0} seatLocal={sls} seatPx={sop}");
+                    }
+                    catch { }
                 }
             }
             else if (!string.IsNullOrEmpty(activeSitClipKey))
