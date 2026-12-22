@@ -1,12 +1,54 @@
 import json
 import os
 import shutil
+from collections import defaultdict, deque
 import numpy as np
 
 ROOT = r"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame"
 SRC_DIR = os.path.join(ROOT, "vrm_work", "Okarun_Turbo_02")
 OUT_DIR = os.path.join(ROOT, "vrm_work", "TurboGranny_Cat")
-TARGET_HEIGHT = 0.72  # Comfortable height in meters for MateEngineX desktop pet framing
+TARGET_HEIGHT = 0.72  # Comfortable chibi height in meters for MateEngineX
+
+
+def rot_matrix_from_a_to_b(a, b):
+    """Rodrigues rotation matrix mapping unit vector a -> unit vector b."""
+    a = a / np.linalg.norm(a)
+    b = b / np.linalg.norm(b)
+    v = np.cross(a, b)
+    c = float(np.dot(a, b))
+    s = float(np.linalg.norm(v))
+    if s < 1e-6:
+        return np.eye(3) if c > 0 else -np.eye(3)
+    vx = np.array([
+        [0.0, -v[2], v[1]],
+        [v[2], 0.0, -v[0]],
+        [-v[1], v[0], 0.0],
+    ], dtype=np.float64)
+    return np.eye(3) + vx + (vx @ vx) * ((1.0 - c) / (s * s))
+
+
+def find_components(n_verts, tris):
+    adj = defaultdict(set)
+    for a, b, c in tris:
+        adj[int(a)].update((int(b), int(c)))
+        adj[int(b)].update((int(a), int(c)))
+        adj[int(c)].update((int(a), int(b)))
+    vis = set()
+    comps = []
+    for i in range(n_verts):
+        if i not in vis:
+            q = deque([i])
+            vis.add(i)
+            comp = []
+            while q:
+                u = q.popleft()
+                comp.append(u)
+                for w in adj[u]:
+                    if w not in vis:
+                        vis.add(w)
+                        q.append(w)
+            comps.append(np.array(comp, dtype=np.int32))
+    return comps
 
 
 def main():
@@ -42,7 +84,6 @@ def main():
     cat_tris_old = tris[tri_mask]
 
     # Remove the 4 jagged red hood-rim islands from Okarun's collar that overlap cat_1 weights
-    # (they sit in the red flame/hood UV regions: u in [0.59, 0.64], v in [0.46, 0.55] and u in [0.81, 0.84], v in [0.58, 0.63])
     u_all = uv0[:, 0]
     v_all = uv0[:, 1]
     is_red_hood = (
@@ -58,42 +99,27 @@ def main():
     old_to_new = np.full(len(verts), -1, dtype=np.int32)
     old_to_new[used_verts] = np.arange(len(used_verts), dtype=np.int32)
 
-    new_verts = verts[used_verts].copy()
-    new_normals = normals[used_verts].copy()
+    new_verts = verts[used_verts].astype(np.float64).copy()
+    new_normals = normals[used_verts].astype(np.float64).copy()
     new_uv0 = uv0[used_verts].copy()
     new_tris = old_to_new[cat_tris_old]
     new_tri_mats = np.zeros(len(new_tris), dtype=np.int32)
 
-    # Check which way her face points (cat eye UVs are near u < 0.06, v > 0.50 in ch_sprinter_29_03_T.png)
-    eye_mask = (new_uv0[:, 0] < 0.06) & (new_uv0[:, 1] > 0.50)
-    center_x = 0.5 * (new_verts[:, 0].min() + new_verts[:, 0].max())
-    center_z = 0.5 * (new_verts[:, 2].min() + new_verts[:, 2].max())
-    min_y = new_verts[:, 1].min()
-    max_y = new_verts[:, 1].max()
-    orig_h = max(1e-4, float(max_y - min_y))
-
     # Recenter at X=0, Y>=0, Z=0
-    new_verts[:, 0] -= center_x
-    new_verts[:, 1] -= min_y
-    new_verts[:, 2] -= center_z
+    new_verts[:, 0] -= 0.5 * (new_verts[:, 0].min() + new_verts[:, 0].max())
+    new_verts[:, 1] -= new_verts[:, 1].min()
+    new_verts[:, 2] -= 0.5 * (new_verts[:, 2].min() + new_verts[:, 2].max())
 
-    if eye_mask.sum() > 0:
-        eye_z = float(new_verts[eye_mask, 2].mean())
-        print(f"Detected {int(eye_mask.sum())} cat eye verts, mean Z={eye_z:.4f}")
-        if eye_z < 0.0:
-            print("Cat is facing -Z in Unity space; rotating 180 deg around Y to face +Z (front)!")
-            new_verts[:, 0] = -new_verts[:, 0]
-            new_verts[:, 2] = -new_verts[:, 2]
-            new_normals[:, 0] = -new_normals[:, 0]
-            new_normals[:, 2] = -new_normals[:, 2]
-    else:
+    # Ensure facing +Z in Unity space (eyes at +Z)
+    eye_mask = (new_uv0[:, 0] < 0.06) & (new_uv0[:, 1] > 0.50)
+    if eye_mask.sum() > 0 and float(new_verts[eye_mask, 2].mean()) < 0.0:
         new_verts[:, 0] = -new_verts[:, 0]
         new_verts[:, 2] = -new_verts[:, 2]
         new_normals[:, 0] = -new_normals[:, 0]
         new_normals[:, 2] = -new_normals[:, 2]
 
-    # Pitch forward ~22 deg around X-axis so she looks straight ahead instead of tilting up from Okarun's hood
-    pitch = np.radians(22.0)
+    # Pitch forward 16 deg around X-axis so she looks level while keeping legs balanced under torso
+    pitch = np.radians(16.0)
     cp, sp = np.cos(pitch), np.sin(pitch)
     cy = 0.5 * (new_verts[:, 1].min() + new_verts[:, 1].max())
     dy = new_verts[:, 1] - cy
@@ -104,45 +130,255 @@ def main():
     new_normals[:, 1] = ny * cp - nz * sp
     new_normals[:, 2] = ny * sp + nz * cp
 
-    # Re-ground bottom at Y=0 and recenter Z
+    # Re-ground bottom at Y=0, recenter Z, and scale to TARGET_HEIGHT
     new_verts[:, 1] -= new_verts[:, 1].min()
     new_verts[:, 2] -= 0.5 * (new_verts[:, 2].min() + new_verts[:, 2].max())
     orig_h = max(1e-4, float(new_verts[:, 1].max() - new_verts[:, 1].min()))
-
-    # Scale to TARGET_HEIGHT
     scale = TARGET_HEIGHT / orig_h
     new_verts *= scale
     h = TARGET_HEIGHT
 
-    # Minimal valid VRM 0.x humanoid bone set (all 15 required bones in Unity space)
-    # Weight the cat mesh cleanly to Character1_Spine (lower body) & Character1_Head (upper head/ears)
-    # so she tilts/nods gently without tearing her chubby Maneki-neko silhouette!
+    # Classify connected components into body parts for T-posing + clean humanoid skinning
+    # Unity space: +Z forward, +Y up, -X = LEFT, +X = RIGHT
+    comps = find_components(len(new_verts), new_tris)
+    part_of_vert = np.full(len(new_verts), "torso", dtype=object)
+
+    left_arm_verts = []
+    right_arm_verts = []
+    left_leg_verts = []
+    right_leg_verts = []
+    head_verts = []
+    coin_verts = []
+    collar_verts = []
+    tail_verts = []
+
+    for c in comps:
+        pts = new_verts[c]
+        uvs = new_uv0[c]
+        cx = float(pts[:, 0].mean())
+        ymin, ymax = float(pts[:, 1].min()), float(pts[:, 1].max())
+        zmin, zmax = float(pts[:, 2].min()), float(pts[:, 2].max())
+        u_mean, v_mean = float(uvs[:, 0].mean()), float(uvs[:, 1].mean())
+
+        # Front arms + front paw pads: extend far forward (zmax > 0.14) in mid-height (0.28..0.52) and off-center (|cx| > 0.06)
+        if zmax > 0.13 and ymin > 0.25 and ymax < 0.54 and abs(cx) > 0.06:
+            if cx < 0:
+                left_arm_verts.extend(c.tolist())
+                part_of_vert[c] = "left_arm"
+            else:
+                right_arm_verts.extend(c.tolist())
+                part_of_vert[c] = "right_arm"
+        # Back legs + back paw pads: bottom of model (ymax < 0.23, ymin < 0.05)
+        elif ymax < 0.24 and ymin < 0.05:
+            if cx < 0:
+                left_leg_verts.extend(c.tolist())
+                part_of_vert[c] = "left_leg"
+            else:
+                right_leg_verts.extend(c.tolist())
+                part_of_vert[c] = "right_leg"
+        # Gold coin (千万両): UV around (0.61..0.75, 0.89..0.95), front chest
+        elif 0.57 <= u_mean <= 0.77 and v_mean >= 0.86 and ymin < 0.36:
+            coin_verts.extend(c.tolist())
+            part_of_vert[c] = "coin"
+        # Collar / bell / bib: Y around 0.29..0.42
+        elif (ymin >= 0.29 and ymax <= 0.425 and (
+            (0.50 <= u_mean <= 0.54 and v_mean >= 0.56) or
+            (0.64 <= u_mean <= 0.68 and v_mean >= 0.94) or
+            (0.84 <= u_mean <= 0.86 and v_mean <= 0.16)
+        )):
+            collar_verts.extend(c.tolist())
+            part_of_vert[c] = "collar"
+        # Little round tail in back
+        elif zmax < -0.12 and ymin > 0.18 and ymax < 0.34 and abs(cx) < 0.05:
+            tail_verts.extend(c.tolist())
+            part_of_vert[c] = "tail"
+        # Head + ears + eyes + mouth: ymax > 0.43
+        elif ymax > 0.43:
+            head_verts.extend(c.tolist())
+            part_of_vert[c] = "head"
+        else:
+            part_of_vert[c] = "torso"
+
+    print(f"Parts: head={len(head_verts)}, L_arm={len(left_arm_verts)}, R_arm={len(right_arm_verts)}, "
+          f"L_leg={len(left_leg_verts)}, R_leg={len(right_leg_verts)}, coin={len(coin_verts)}, "
+          f"collar={len(collar_verts)}, tail={len(tail_verts)}")
+
+    # Compute torso shoulder socket reference from arm proximal ends (minimum Z vertices of each arm)
+    def tpose_arm(arm_idx_list, side_sign):
+        """Rotate arm (side_sign = -1 for Left/-X, +1 for Right/+X) into horizontal T-pose along side_sign * X."""
+        if not arm_idx_list:
+            return np.array([side_sign * 0.095, 0.34, -0.02]), np.array([side_sign * 0.30, 0.34, -0.02])
+        idx = np.array(arm_idx_list, dtype=np.int32)
+        pts = new_verts[idx]
+        # Proximal shoulder end = average of back-most 15% vertices (smallest Z)
+        z_order = np.argsort(pts[:, 2])
+        k_end = max(6, len(pts) // 7)
+        sh_pt = pts[z_order[:k_end]].mean(axis=0)
+        tip_pt = pts[z_order[-k_end:]].mean(axis=0)
+        axis = tip_pt - sh_pt
+        arm_len = float(np.linalg.norm(axis))
+        target_dir = np.array([float(side_sign), 0.0, 0.0], dtype=np.float64)
+        R = rot_matrix_from_a_to_b(axis, target_dir)
+
+        # Anchor shoulder cleanly into torso side at (side_sign * 0.088, sh_pt[1], -0.02)
+        anchor = np.array([side_sign * 0.088, float(sh_pt[1]) + 0.005, -0.025], dtype=np.float64)
+        rel = pts - sh_pt
+        new_verts[idx] = (rel @ R.T) + anchor
+        new_normals[idx] = new_normals[idx] @ R.T
+        tip_new = anchor + target_dir * arm_len
+        return anchor, tip_new
+
+    l_sh, l_tip = tpose_arm(left_arm_verts, -1)
+    r_sh, r_tip = tpose_arm(right_arm_verts, +1)
+
+    # Re-center legs slightly forward in Z if needed, and compute leg joint coordinates
+    def get_leg_bounds(leg_idx_list, side_sign):
+        if not leg_idx_list:
+            return np.array([side_sign * 0.06, 0.19, -0.06]), np.array([side_sign * 0.06, 0.02, -0.06])
+        pts = new_verts[np.array(leg_idx_list, dtype=np.int32)]
+        cx = float(pts[:, 0].mean())
+        cz = float(pts[:, 2].mean())
+        return np.array([cx, float(pts[:, 1].max()) - 0.015, cz]), np.array([cx, float(pts[:, 1].min()) + 0.02, cz])
+
+    l_hip, l_foot = get_leg_bounds(left_leg_verts, -1)
+    r_hip, r_foot = get_leg_bounds(right_leg_verts, +1)
+
+    # Shift legs forward slightly to align with torso center Z if pitch moved them behind -0.08
+    torso_mask = part_of_vert == "torso"
+    torso_z = float(new_verts[torso_mask, 2].mean()) if torso_mask.any() else -0.03
+    leg_z = 0.5 * (l_hip[2] + r_hip[2])
+    dz_leg = (torso_z - leg_z) * 0.55
+    if abs(dz_leg) > 0.005:
+        for lst in (left_leg_verts, right_leg_verts):
+            if lst:
+                new_verts[np.array(lst, dtype=np.int32), 2] += dz_leg
+        l_hip[2] += dz_leg; l_foot[2] += dz_leg
+        r_hip[2] += dz_leg; r_foot[2] += dz_leg
+
+    # Re-ground bottom at Y=0
+    min_y_final = float(new_verts[:, 1].min())
+    new_verts[:, 1] -= min_y_final
+    l_sh[1] -= min_y_final; l_tip[1] -= min_y_final
+    r_sh[1] -= min_y_final; r_tip[1] -= min_y_final
+    l_hip[1] -= min_y_final; l_foot[1] -= min_y_final
+    r_hip[1] -= min_y_final; r_foot[1] -= min_y_final
+
+    # Build anatomically accurate VRM 0.x humanoid skeleton (Unity coords: -X=Left, +X=Right, +Y=Up, +Z=Front)
+    hip_y = float(0.5 * (l_hip[1] + r_hip[1]))
+    hip_z = float(0.5 * (l_hip[2] + r_hip[2]))
+    sh_y = float(0.5 * (l_sh[1] + r_sh[1]))
+    sh_z = float(0.5 * (l_sh[2] + r_sh[2]))
+    neck_y = sh_y + 0.055
+    head_y = neck_y + 0.065
+
+    l_elbow = l_sh + (l_tip - l_sh) * 0.48
+    l_hand = l_sh + (l_tip - l_sh) * 0.82
+    r_elbow = r_sh + (r_tip - r_sh) * 0.48
+    r_hand = r_sh + (r_tip - r_sh) * 0.82
+
+    l_knee = 0.5 * (l_hip + l_foot)
+    r_knee = 0.5 * (r_hip + r_foot)
+
     bones = [
-        {"index": 0,  "pid": 1,  "name": "Character1_Hips",         "parent_pid": 0,  "parent_name": None,                     "world_pos": [0.0,    h * 0.25, 0.0]},
-        {"index": 1,  "pid": 2,  "name": "Character1_Spine",        "parent_pid": 1,  "parent_name": "Character1_Hips",        "world_pos": [0.0,    h * 0.35, 0.0]},
-        {"index": 2,  "pid": 3,  "name": "Character1_Spine1",       "parent_pid": 2,  "parent_name": "Character1_Spine",       "world_pos": [0.0,    h * 0.48, 0.0]},
-        {"index": 3,  "pid": 4,  "name": "Character1_Neck",         "parent_pid": 3,  "parent_name": "Character1_Spine1",      "world_pos": [0.0,    h * 0.60, 0.0]},
-        {"index": 4,  "pid": 5,  "name": "Character1_Head",         "parent_pid": 4,  "parent_name": "Character1_Neck",        "world_pos": [0.0,    h * 0.72, 0.0]},
-        {"index": 5,  "pid": 6,  "name": "Character1_LeftArm",      "parent_pid": 3,  "parent_name": "Character1_Spine1",      "world_pos": [ 0.12,  h * 0.50, 0.0]},
-        {"index": 6,  "pid": 7,  "name": "Character1_LeftForeArm",  "parent_pid": 6,  "parent_name": "Character1_LeftArm",     "world_pos": [ 0.20,  h * 0.48, 0.0]},
-        {"index": 7,  "pid": 8,  "name": "Character1_LeftHand",     "parent_pid": 7,  "parent_name": "Character1_LeftForeArm", "world_pos": [ 0.26,  h * 0.48, 0.0]},
-        {"index": 8,  "pid": 9,  "name": "Character1_RightArm",     "parent_pid": 3,  "parent_name": "Character1_Spine1",      "world_pos": [-0.12,  h * 0.50, 0.0]},
-        {"index": 9,  "pid": 10, "name": "Character1_RightForeArm", "parent_pid": 9,  "parent_name": "Character1_RightArm",    "world_pos": [-0.20,  h * 0.48, 0.0]},
-        {"index": 10, "pid": 11, "name": "Character1_RightHand",    "parent_pid": 10, "parent_name": "Character1_RightForeArm","world_pos": [-0.26,  h * 0.48, 0.0]},
-        {"index": 11, "pid": 12, "name": "Character1_LeftUpLeg",    "parent_pid": 1,  "parent_name": "Character1_Hips",        "world_pos": [ 0.07,  h * 0.22, 0.0]},
-        {"index": 12, "pid": 13, "name": "Character1_LeftLeg",      "parent_pid": 12, "parent_name": "Character1_LeftUpLeg",   "world_pos": [ 0.07,  h * 0.11, 0.0]},
-        {"index": 13, "pid": 14, "name": "Character1_LeftFoot",     "parent_pid": 13, "parent_name": "Character1_LeftLeg",     "world_pos": [ 0.07,  0.02,     0.0]},
-        {"index": 14, "pid": 15, "name": "Character1_RightUpLeg",   "parent_pid": 1,  "parent_name": "Character1_Hips",        "world_pos": [-0.07,  h * 0.22, 0.0]},
-        {"index": 15, "pid": 16, "name": "Character1_RightLeg",     "parent_pid": 15, "parent_name": "Character1_RightUpLeg",  "world_pos": [-0.07,  h * 0.11, 0.0]},
-        {"index": 16, "pid": 17, "name": "Character1_RightFoot",    "parent_pid": 16, "parent_name": "Character1_RightLeg",    "world_pos": [-0.07,  0.02,     0.0]},
+        {"index": 0,  "pid": 1,  "name": "Character1_Hips",         "parent_pid": 0,  "parent_name": None,                     "world_pos": [0.0,            hip_y,          hip_z]},
+        {"index": 1,  "pid": 2,  "name": "Character1_Spine",        "parent_pid": 1,  "parent_name": "Character1_Hips",        "world_pos": [0.0,            hip_y + 0.065,  0.5 * (hip_z + sh_z)]},
+        {"index": 2,  "pid": 3,  "name": "Character1_Spine1",       "parent_pid": 2,  "parent_name": "Character1_Spine",       "world_pos": [0.0,            sh_y,           sh_z]},
+        {"index": 3,  "pid": 4,  "name": "Character1_Neck",         "parent_pid": 3,  "parent_name": "Character1_Spine1",      "world_pos": [0.0,            neck_y,         sh_z]},
+        {"index": 4,  "pid": 5,  "name": "Character1_Head",         "parent_pid": 4,  "parent_name": "Character1_Neck",        "world_pos": [0.0,            head_y,         sh_z]},
+        {"index": 5,  "pid": 6,  "name": "Character1_LeftArm",      "parent_pid": 3,  "parent_name": "Character1_Spine1",      "world_pos": l_sh.tolist()},
+        {"index": 6,  "pid": 7,  "name": "Character1_LeftForeArm",  "parent_pid": 6,  "parent_name": "Character1_LeftArm",     "world_pos": l_elbow.tolist()},
+        {"index": 7,  "pid": 8,  "name": "Character1_LeftHand",     "parent_pid": 7,  "parent_name": "Character1_LeftForeArm", "world_pos": l_hand.tolist()},
+        {"index": 8,  "pid": 9,  "name": "Character1_RightArm",     "parent_pid": 3,  "parent_name": "Character1_Spine1",      "world_pos": r_sh.tolist()},
+        {"index": 9,  "pid": 10, "name": "Character1_RightForeArm", "parent_pid": 9,  "parent_name": "Character1_RightArm",    "world_pos": r_elbow.tolist()},
+        {"index": 10, "pid": 11, "name": "Character1_RightHand",    "parent_pid": 10, "parent_name": "Character1_RightForeArm","world_pos": r_hand.tolist()},
+        {"index": 11, "pid": 12, "name": "Character1_LeftUpLeg",    "parent_pid": 1,  "parent_name": "Character1_Hips",        "world_pos": l_hip.tolist()},
+        {"index": 12, "pid": 13, "name": "Character1_LeftLeg",      "parent_pid": 12, "parent_name": "Character1_LeftUpLeg",   "world_pos": l_knee.tolist()},
+        {"index": 13, "pid": 14, "name": "Character1_LeftFoot",     "parent_pid": 13, "parent_name": "Character1_LeftLeg",     "world_pos": l_foot.tolist()},
+        {"index": 14, "pid": 15, "name": "Character1_RightUpLeg",   "parent_pid": 1,  "parent_name": "Character1_Hips",        "world_pos": r_hip.tolist()},
+        {"index": 15, "pid": 16, "name": "Character1_RightLeg",     "parent_pid": 15, "parent_name": "Character1_RightUpLeg",  "world_pos": r_knee.tolist()},
+        {"index": 16, "pid": 17, "name": "Character1_RightFoot",    "parent_pid": 16, "parent_name": "Character1_RightLeg",    "world_pos": r_foot.tolist()},
     ]
 
-    # Bind entire cat cleanly to Character1_Hips (index 0) so her rigid lucky-cat statue body never distorts
-    # while still bobbing/moving/sitting with MateEngineX's animations!
+    # Smooth skin weighting per body part
     n_v = len(new_verts)
     new_bi = np.zeros((n_v, 4), dtype=np.int32)
     new_bw = np.zeros((n_v, 4), dtype=np.float32)
-    new_bw[:, 0] = 1.0
+
+    def set_w(vi, b0, w0, b1=0, w1=0.0):
+        s = w0 + w1
+        if s <= 1e-6:
+            new_bi[vi, 0] = b0; new_bw[vi, 0] = 1.0
+        else:
+            new_bi[vi, 0] = b0; new_bw[vi, 0] = w0 / s
+            new_bi[vi, 1] = b1; new_bw[vi, 1] = w1 / s
+
+    def smoothstep(t):
+        t = max(0.0, min(1.0, float(t)))
+        return t * t * (3.0 - 2.0 * t)
+
+    for vi in range(n_v):
+        p = part_of_vert[vi]
+        x, y, z = new_verts[vi]
+        if p == "head":
+            set_w(vi, 4, 1.0)  # Head
+        elif p == "collar":
+            set_w(vi, 2, 0.85, 3, 0.15)  # Spine1 / Neck
+        elif p == "coin":
+            set_w(vi, 1, 0.55, 2, 0.45)  # Rigid on chest/spine
+        elif p == "tail":
+            set_w(vi, 0, 1.0)  # Hips
+        elif p == "left_arm":
+            t = (l_sh[0] - x) / max(1e-4, l_sh[0] - l_tip[0])
+            if t < 0.35:
+                set_w(vi, 5, 1.0)  # LeftArm
+            elif t < 0.65:
+                f = smoothstep((t - 0.35) / 0.30)
+                set_w(vi, 5, 1.0 - f, 6, f)  # LeftArm -> LeftForeArm
+            elif t < 0.85:
+                f = smoothstep((t - 0.65) / 0.20)
+                set_w(vi, 6, 1.0 - f, 7, f)  # LeftForeArm -> LeftHand
+            else:
+                set_w(vi, 7, 1.0)  # LeftHand
+        elif p == "right_arm":
+            t = (x - r_sh[0]) / max(1e-4, r_tip[0] - r_sh[0])
+            if t < 0.35:
+                set_w(vi, 8, 1.0)  # RightArm
+            elif t < 0.65:
+                f = smoothstep((t - 0.35) / 0.30)
+                set_w(vi, 8, 1.0 - f, 9, f)  # RightArm -> RightForeArm
+            elif t < 0.85:
+                f = smoothstep((t - 0.65) / 0.20)
+                set_w(vi, 9, 1.0 - f, 10, f)  # RightForeArm -> RightHand
+            else:
+                set_w(vi, 10, 1.0)  # RightHand
+        elif p == "left_leg":
+            t = (l_hip[1] - y) / max(1e-4, l_hip[1] - l_foot[1])
+            if t < 0.35:
+                set_w(vi, 11, 1.0)  # LeftUpLeg
+            elif t < 0.72:
+                f = smoothstep((t - 0.35) / 0.37)
+                set_w(vi, 11, 1.0 - f, 12, f)  # LeftUpLeg -> LeftLeg
+            else:
+                f = smoothstep((t - 0.72) / 0.28)
+                set_w(vi, 12, 1.0 - f, 13, f)  # LeftLeg -> LeftFoot
+        elif p == "right_leg":
+            t = (r_hip[1] - y) / max(1e-4, r_hip[1] - r_foot[1])
+            if t < 0.35:
+                set_w(vi, 14, 1.0)  # RightUpLeg
+            elif t < 0.72:
+                f = smoothstep((t - 0.35) / 0.37)
+                set_w(vi, 14, 1.0 - f, 15, f)  # RightUpLeg -> RightLeg
+            else:
+                f = smoothstep((t - 0.72) / 0.28)
+                set_w(vi, 15, 1.0 - f, 16, f)  # RightLeg -> RightFoot
+        else:  # torso: smooth vertical gradient Hips -> Spine -> Spine1
+            t = (y - hip_y) / max(1e-4, sh_y - hip_y)
+            if t < 0.5:
+                f = smoothstep(t / 0.5)
+                set_w(vi, 0, 1.0 - f, 1, f)
+            else:
+                f = smoothstep((t - 0.5) / 0.5)
+                set_w(vi, 1, 1.0 - f, 2, f)
 
     # Copy main texture
     src_tex = meta["materials"][0]["main_tex"]
@@ -168,7 +404,7 @@ def main():
         bone_indices=new_bi,
         bone_weights=new_bw,
     )
-    print(f"Extracted TurboGranny_Cat: {n_v} verts, {len(new_tris)} tris, height={orig_h:.3f}m -> {h:.3f}m")
+    print(f"Extracted T-posed humanoid TurboGranny_Cat: {n_v} verts, {len(new_tris)} tris, height={h:.3f}m")
 
 
 if __name__ == "__main__":
