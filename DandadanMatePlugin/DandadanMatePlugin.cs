@@ -2947,42 +2947,10 @@ namespace DandadanMatePlugin
             {
                 // Keep AvatarWindowHandler.windowSitYOffset continuously synced to this model+pose's value
                 float poseOff = GetSavedSitYOffset(activeSitClipKey);
-                bool whSitting = false;
                 foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
                 {
-                    if (wh != null)
-                    {
-                        SetField(wh, "windowSitYOffset", poseOff);
-                        if (GetField(wh, "wasSitting") is bool ws && ws) whSitting = true;
-                    }
+                    if (wh != null) SetField(wh, "windowSitYOffset", poseOff);
                 }
-                // When previewing a Sit clip manually from the Anims tab (not in AvatarWindowHandler sitting mode),
-                // apply Sit Y-Off directly to the avatar's Y position so the slider moves her live!
-                if (mainGraphActive && !whSitting)
-                {
-                    if (!manualSitYApplied || float.IsNaN(manualSitBaseY))
-                        manualSitBaseY = currAvatar.transform.position.y;
-                    Vector3 p = currAvatar.transform.position;
-                    p.y = manualSitBaseY + poseOff;
-                    currAvatar.transform.position = p;
-                    manualSitYApplied = true;
-                }
-                else if (manualSitYApplied)
-                {
-                    manualSitYApplied = false;
-                    manualSitBaseY = float.NaN;
-                }
-            }
-            else if (manualSitYApplied)
-            {
-                if (!float.IsNaN(manualSitBaseY))
-                {
-                    Vector3 p = currAvatar.transform.position;
-                    p.y = manualSitBaseY;
-                    currAvatar.transform.position = p;
-                }
-                manualSitYApplied = false;
-                manualSitBaseY = float.NaN;
             }
 
             bool sittingOrDrag = IsAvatarSittingOrDragging(anim);
@@ -3888,17 +3856,24 @@ namespace DandadanMatePlugin
                     }
                     GUILayout.EndScrollView();
 
-                    // Quick live Sit Y-Off calibration right under the grid
+                    // Quick live Sit Y-Off calibration right under the grid (only active while truly sitting on taskbar/window!)
+                    var whCheck = FindFirstObjectByType<AvatarWindowHandler>();
+                    bool isRealTaskbarSit = whCheck != null && GetField(whCheck, "wasSitting") is bool wsNow && wsNow;
                     bool hasSitPoseA = !string.IsNullOrEmpty(activeSitClipKey);
-                    GUILayout.Label(hasSitPoseA
-                        ? $"Calibrating: {GetActiveModelKey()} / {activeSitClipKey}"
-                        : "Sit Pose: None (sit on window/taskbar or pick Sit anim)");
-                    float sitValA = GetSavedSitYOffset(activeSitClipKey);
-                    if (DrawSlider("Sit Y-Off", ref sitValA, -0.5f, 0.5f, 0f))
+                    GUILayout.Label(!isRealTaskbarSit
+                        ? "<color=#FCD34D>Drag avatar onto taskbar first to calibrate real Sit Y-Off</color>"
+                        : (hasSitPoseA
+                            ? $"Calibrating: {GetActiveModelKey()} / {activeSitClipKey}"
+                            : "Sit Pose: None (pick a Sit anim above while sitting)"));
+                    if (isRealTaskbarSit)
                     {
-                        ApplySitYOffsetDirect(sitValA);
-                        SetSavedSitYOffset(activeSitClipKey, sitValA);
-                        SaveConfig();
+                        float sitValA = GetSavedSitYOffset(activeSitClipKey);
+                        if (DrawSlider("Sit Y-Off", ref sitValA, -0.5f, 0.5f, 0f))
+                        {
+                            ApplySitYOffsetDirect(sitValA);
+                            SetSavedSitYOffset(activeSitClipKey, sitValA);
+                            SaveConfig();
+                        }
                     }
                 }
 
