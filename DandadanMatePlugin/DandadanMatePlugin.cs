@@ -147,8 +147,8 @@ namespace DandadanMatePlugin
         private float cfgBlinkMaxHold = 0.065f; // ~65ms crisp anime blink hold (4 frames @ 60fps)
         private float occluderScanTimer = 0f;
         private readonly List<Renderer> cachedOccluderRenderers = new List<Renderer>();
-        private readonly Dictionary<int, float> occluderBaseZ = new Dictionary<int, float>();
-        private readonly Dictionary<int, float> occluderLastWrittenZ = new Dictionary<int, float>();
+        private GameObject taskbarDepthQuad = null;
+        private Material taskbarDepthMat = null;
         private Dictionary<string, float> cfgPerSitDepthZ = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private bool cfgEnable3DTaskbarDepth = true;
         private int currentMonitorIndex = 0;
@@ -3059,9 +3059,7 @@ namespace DandadanMatePlugin
                 flatOpacityEffect.ClipBottomPx = clipThisPose ? GetCurrentMonitorTaskbarPixels() : 0f;
             }
 
-            // Enable/disable & Z-shift MateEngineX's invisible 3D taskbar/window Occluder quads.
-            // Positive Depth Z moves the 3D slice plane backward (away from camera), keeping hands/legs in front
-            // of the taskbar while tucking back-skirts/hips cleanly behind the taskbar!
+            // Disable MateEngineX's built-in Occluder quads while sitting so our own precision 3D depth-mask quad controls the slice cleanly.
             occluderScanTimer -= Time.deltaTime;
             if (occluderScanTimer <= 0f)
             {
@@ -3069,7 +3067,7 @@ namespace DandadanMatePlugin
                 cachedOccluderRenderers.Clear();
                 foreach (var r in FindObjectsByType<Renderer>(FindObjectsSortMode.None))
                 {
-                    if (r == null) continue;
+                    if (r == null || (taskbarDepthQuad != null && r.gameObject == taskbarDepthQuad)) continue;
                     string rn = r.gameObject.name;
                     string pn = r.transform.parent != null ? r.transform.parent.name : "";
                     if (rn.IndexOf("Occluder", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3079,36 +3077,79 @@ namespace DandadanMatePlugin
                     }
                 }
             }
-            if (cachedOccluderRenderers.Count > 0)
+            for (int i = 0; i < cachedOccluderRenderers.Count; i++)
             {
-                bool allowOccluders = !isSittingNow || clipThisPose || cfgEnable3DTaskbarDepth;
-                float depthZ = (isSittingNow && !clipThisPose && cfgEnable3DTaskbarDepth)
-                    ? GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey)
-                    : 0f;
-                float camDirZ = (Camera.main != null && Camera.main.transform.forward.z < 0f) ? -1f : 1f;
-                for (int i = 0; i < cachedOccluderRenderers.Count; i++)
+                var r = cachedOccluderRenderers[i];
+                if (r != null && isSittingNow && r.enabled) r.enabled = false;
+            }
+
+            // Custom precision 3D Depth-Mask Taskbar Quad:
+            // Writes ONLY to the Z-buffer (Blend Zero One, ZWrite On, queue 1990) across the exact taskbar strip [0..tbPx].
+            // Anything in front of quadZ (knees, shins, shoes, hands) renders OVER the taskbar;
+            // anything behind quadZ (back skirt, hips, back hair) is hidden BEHIND the taskbar!
+            bool showDepthQuad = isSittingNow && !clipThisPose && cfgEnable3DTaskbarDepth && Camera.main != null;
+            if (showDepthQuad)
+            {
+                if (taskbarDepthQuad == null)
                 {
-                    var r = cachedOccluderRenderers[i];
-                    if (r == null) continue;
-                    if (r.enabled != allowOccluders)
-                        r.enabled = allowOccluders;
-                    if (allowOccluders && isSittingNow && !clipThisPose)
+                    Shader sh = Shader.Find("Hidden/Internal-Colored");
+                    if (sh != null)
                     {
-                        Transform tr = r.transform;
-                        int id = tr.GetInstanceID();
-                        Vector3 p = tr.position;
-                        if (!occluderLastWrittenZ.TryGetValue(id, out float lastW) || Mathf.Abs(p.z - lastW) > 0.0005f)
-                            occluderBaseZ[id] = p.z;
-                        float baseZ = occluderBaseZ.TryGetValue(id, out float bz) ? bz : p.z;
-                        float newZ = baseZ + depthZ * camDirZ;
-                        if (Mathf.Abs(p.z - newZ) > 0.0001f)
-                        {
-                            p.z = newZ;
-                            tr.position = p;
-                        }
-                        occluderLastWrittenZ[id] = newZ;
+                        taskbarDepthMat = new Material(sh);
+                        taskbarDepthMat.hideFlags = HideFlags.HideAndDontSave;
+                        taskbarDepthMat.SetInt("_SrcBlend", 0); // BlendMode.Zero
+                        taskbarDepthMat.SetInt("_DstBlend", 1); // BlendMode.One
+                        taskbarDepthMat.SetInt("_Cull", 0);     // CullMode.Off
+                        taskbarDepthMat.SetInt("_ZWrite", 1);
+                        taskbarDepthMat.SetInt("_ZTest", 4);    // CompareFunction.LessEqual
+                        taskbarDepthMat.renderQueue = 1990;
+
+                        taskbarDepthQuad = new GameObject("DandadanTaskbarDepthQuad");
+                        var mf = taskbarDepthQuad.AddComponent<MeshFilter>();
+                        var qm = new Mesh { name = "TaskbarDepthQuadMesh" };
+                        qm.vertices = new[] {
+                            new Vector3(-0.5f, -0.5f, 0f),
+                            new Vector3( 0.5f, -0.5f, 0f),
+                            new Vector3( 0.5f,  0.5f, 0f),
+                            new Vector3(-0.5f,  0.5f, 0f),
+                        };
+                        qm.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+                        qm.RecalculateBounds();
+                        mf.sharedMesh = qm;
+                        var mr = taskbarDepthQuad.AddComponent<MeshRenderer>();
+                        mr.sharedMaterial = taskbarDepthMat;
+                        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        mr.receiveShadows = false;
+                        DontDestroyOnLoad(taskbarDepthQuad);
                     }
                 }
+                if (taskbarDepthQuad != null)
+                {
+                    if (!taskbarDepthQuad.activeSelf) taskbarDepthQuad.SetActive(true);
+                    var cam = Camera.main;
+                    float tbPx = Mathf.Max(1f, GetCurrentMonitorTaskbarPixels());
+                    float depthZ = GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey);
+                    // Anchor plane depth at the avatar's center distance from camera + user Depth Z slider
+                    float baseDist = Vector3.Dot(currAvatar.transform.position - cam.transform.position, cam.transform.forward);
+                    float planeDist = Mathf.Max(cam.nearClipPlane + 0.05f, baseDist + depthZ);
+
+                    Vector3 bl = cam.ScreenToWorldPoint(new Vector3(0f, 0f, planeDist));
+                    Vector3 tr = cam.ScreenToWorldPoint(new Vector3(Screen.width, tbPx, planeDist));
+                    Vector3 br = cam.ScreenToWorldPoint(new Vector3(Screen.width, 0f, planeDist));
+                    Vector3 tl = cam.ScreenToWorldPoint(new Vector3(0f, tbPx, planeDist));
+
+                    Vector3 center = 0.25f * (bl + tr + br + tl);
+                    float widthW = Vector3.Distance(bl, br) * 1.2f;
+                    float heightW = Vector3.Distance(bl, tl);
+
+                    taskbarDepthQuad.transform.position = center;
+                    taskbarDepthQuad.transform.rotation = cam.transform.rotation;
+                    taskbarDepthQuad.transform.localScale = new Vector3(widthW, heightW, 1f);
+                }
+            }
+            else if (taskbarDepthQuad != null && taskbarDepthQuad.activeSelf)
+            {
+                taskbarDepthQuad.SetActive(false);
             }
 
             // Crisp blink hold cap (~65ms / 4 frames @ 60fps) so MateEngineX doesn't hold eyes shut too long
