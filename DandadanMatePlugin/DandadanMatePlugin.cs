@@ -2930,13 +2930,14 @@ namespace DandadanMatePlugin
             if (sp.z <= 0f) return;
 
             int fSize = Mathf.Clamp(Mathf.RoundToInt(cfgBubbleFontSize), 10, 36);
-            float charW = fSize * 0.56f;
+            float charW = fSize * (cfgBubbleBold ? 0.68f : 0.60f);
             float padX = 22f;
-            float padY = 11f;
-            float innerW = Mathf.Clamp(activeSpeechText.Length * charW + 8f, 110f, 340f);
+            float padY = 12f;
+            float innerW = Mathf.Clamp(activeSpeechText.Length * charW + 16f, 120f, 360f);
             float bw = innerW + padX * 2f;
-            int lines = Mathf.Max(1, Mathf.CeilToInt((activeSpeechText.Length * charW) / Mathf.Max(80f, innerW)));
-            float bh = Mathf.Max(fSize + padY * 2f + 4f, lines * (fSize + 5f) + padY * 2f);
+            int lines = Mathf.Max(1, Mathf.CeilToInt((activeSpeechText.Length * charW) / Mathf.Max(80f, innerW - 10f)));
+            float lineH = fSize + 8f;
+            float bh = Mathf.Max(lineH + padY * 2f + 4f, lines * lineH + padY * 2f + 6f);
 
             // Match texture's 16px glow margin (out of 256x96 -> 224x64 interior) exactly so interior aligns 1:1 with (bx, by, bw, bh)
             float glowPadX = bw * (16f / 224f);
@@ -2950,7 +2951,7 @@ namespace DandadanMatePlugin
 
             string coreTxt = cfgBubbleBold ? $"<b>{activeSpeechText}</b>" : activeSpeechText;
             string sizedTxt = $"<size={fSize}>{coreTxt}</size>";
-            Rect textRect = new Rect(bx + padX, by + padY, bw - padX * 2f, bh - padY * 2f);
+            Rect textRect = new Rect(bx + padX, by + padY - 2f, bw - padX * 2f, bh - padY + 8f);
 
             // Soft multi-tap text shadow with Falloff + Intensity via Rich Text (zero stripped GUIStyle setters!)
             float sInt = Mathf.Clamp01(cfgBubbleShadowIntensity);
