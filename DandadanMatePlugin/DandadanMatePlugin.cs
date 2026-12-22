@@ -303,10 +303,16 @@ namespace DandadanMatePlugin
         private BlendShapePreset activeVoiceMood = BlendShapePreset.Neutral;
         private bool voiceExprActive = false;
 
-        // Session persistence (position/monitor, scale, active/locked anim)
+        // Session persistence (resolution/aspect-independent anchor, scale, active/locked anim)
         private bool cfgHasSavedWinPos = false;
         private int cfgSavedWinX = 0;
         private int cfgSavedWinY = 0;
+        private bool cfgHasSavedAnchor = false;
+        private float cfgSavedAnchorX = 0.85f;      // 0..1 across monitor work area width
+        private float cfgSavedAnchorBottom = 0.0f;  // 0..1 fraction from bottom of work area (0 = taskbar)
+        private int cfgSavedMonIndex = 0;
+        private string lastMonitorResKey = "";
+        private float resCheckTimer = 0f;
         private bool cfgHasSavedScale = false;
         private float cfgSavedScale = 1.0f;
         private string cfgLastAnimName = "";
@@ -465,6 +471,9 @@ namespace DandadanMatePlugin
                         case "BubbleShadowFalloff": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBubbleShadowFalloff); break;
                         case "SavedWinX": if (int.TryParse(v, out cfgSavedWinX)) cfgHasSavedWinPos = true; break;
                         case "SavedWinY": if (int.TryParse(v, out cfgSavedWinY)) cfgHasSavedWinPos = true; break;
+                        case "SavedAnchorX": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgSavedAnchorX)) cfgHasSavedAnchor = true; break;
+                        case "SavedAnchorBottom": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgSavedAnchorBottom)) cfgHasSavedAnchor = true; break;
+                        case "SavedMonIndex": int.TryParse(v, out cfgSavedMonIndex); break;
                         case "SavedScale": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgSavedScale)) cfgHasSavedScale = true; break;
                         case "LastAnimName": cfgLastAnimName = v; break;
                         case "LastAnimIsCompass": bool.TryParse(v, out cfgLastAnimIsCompass); break;
@@ -614,6 +623,12 @@ namespace DandadanMatePlugin
                 {
                     lines.Add($"SavedWinX={cfgSavedWinX}");
                     lines.Add($"SavedWinY={cfgSavedWinY}");
+                }
+                if (cfgHasSavedAnchor)
+                {
+                    lines.Add($"SavedAnchorX={cfgSavedAnchorX.ToString(CultureInfo.InvariantCulture)}");
+                    lines.Add($"SavedAnchorBottom={cfgSavedAnchorBottom.ToString(CultureInfo.InvariantCulture)}");
+                    lines.Add($"SavedMonIndex={cfgSavedMonIndex}");
                 }
                 if (cfgHasSavedScale)
                     lines.Add($"SavedScale={cfgSavedScale.ToString(CultureInfo.InvariantCulture)}");
@@ -1773,13 +1788,60 @@ namespace DandadanMatePlugin
             return chars.Length > 0 ? new string(chars) : "default";
         }
 
+        private bool GetCurrentMonitorInfoEx(out RECT monRect, out RECT workRect, out int monIndex)
+        {
+            monRect = new RECT();
+            workRect = new RECT();
+            monIndex = 0;
+            try
+            {
+                IntPtr hwnd = GetUnityHwnd();
+                if (hwnd == IntPtr.Zero) return false;
+                IntPtr hMon = MonitorFromWindow(hwnd, 2);
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (GetMonitorInfo(hMon, ref mi))
+                {
+                    monRect = mi.rcMonitor;
+                    workRect = mi.rcWork;
+                    var all = new List<RECT>();
+                    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hm, IntPtr hdc, ref RECT r, IntPtr d) => { all.Add(r); return true; }, IntPtr.Zero);
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        if (all[i].Left == monRect.Left && all[i].Top == monRect.Top) { monIndex = i; break; }
+                    }
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private string GetResolutionProfileKey()
+        {
+            if (GetCurrentMonitorInfoEx(out RECT mon, out _, out _))
+            {
+                int w = Mathf.Max(1, mon.Right - mon.Left);
+                int h = Mathf.Max(1, mon.Bottom - mon.Top);
+                return $"{w}x{h}";
+            }
+            return $"{Screen.width}x{Screen.height}";
+        }
+
         private float GetSavedSitYOffset(string sitClipKey)
         {
             if (string.IsNullOrEmpty(sitClipKey)) return cfgSitYOffset;
+            string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
+            // 1. Exact resolution + model + pose
+            if (cfgPerSitYOffsets.TryGetValue($"{res}__{mk}__{sitClipKey}", out float resModelVal))
+                return resModelVal;
+            // 2. Exact resolution + base pose (Outfit 1 on this resolution)
+            if (cfgPerSitYOffsets.TryGetValue($"{res}__{sitClipKey}", out float resBaseVal))
+                return resBaseVal;
+            // 3. Model + pose (any resolution fallback)
             if (cfgPerSitYOffsets.TryGetValue($"{mk}__{sitClipKey}", out float modelVal))
                 return modelVal;
-            // Fallback to Outfit 1 / base pose offset
+            // 4. Base pose fallback
             if (cfgPerSitYOffsets.TryGetValue(sitClipKey, out float baseVal))
                 return baseVal;
             return cfgSitYOffset;
@@ -1793,11 +1855,11 @@ namespace DandadanMatePlugin
                 cfgHasSavedSitYOffset = true;
                 return;
             }
+            string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
-            cfgPerSitYOffsets[$"{mk}__{sitClipKey}"] = val;
-            // If Outfit 1 (_00), also update the base fallback for other outfits
+            cfgPerSitYOffsets[$"{res}__{mk}__{sitClipKey}"] = val;
             if (mk.EndsWith("_00", StringComparison.OrdinalIgnoreCase))
-                cfgPerSitYOffsets[sitClipKey] = val;
+                cfgPerSitYOffsets[$"{res}__{sitClipKey}"] = val;
         }
 
         private float GetSavedSitBone(Dictionary<string, float> dict, string sitClipKey)
@@ -1942,6 +2004,24 @@ namespace DandadanMatePlugin
                         cfgHasSavedWinPos = true;
                         changed = true;
                     }
+                    if (GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out int mIdx))
+                    {
+                        int winW = Mathf.Max(1, wr.Right - wr.Left);
+                        int winH = Mathf.Max(1, wr.Bottom - wr.Top);
+                        int workW = Mathf.Max(1, work.Right - work.Left);
+                        int workH = Mathf.Max(1, work.Bottom - work.Top);
+                        // Anchor by window center X fraction across work area, and bottom offset relative to taskbar (work.Bottom)
+                        float ax = Mathf.Clamp01(((wr.Left + winW * 0.5f) - work.Left) / workW);
+                        float ab = Mathf.Clamp((work.Bottom - wr.Bottom) / (float)workH, -0.5f, 1.0f);
+                        if (!cfgHasSavedAnchor || Mathf.Abs(ax - cfgSavedAnchorX) > 0.005f || Mathf.Abs(ab - cfgSavedAnchorBottom) > 0.005f || mIdx != cfgSavedMonIndex)
+                        {
+                            cfgSavedAnchorX = ax;
+                            cfgSavedAnchorBottom = ab;
+                            cfgSavedMonIndex = mIdx;
+                            cfgHasSavedAnchor = true;
+                            changed = true;
+                        }
+                    }
                 }
                 var sc = FindFirstObjectByType<AvatarScaleController>(FindObjectsInactive.Include);
                 if (sc != null)
@@ -1991,7 +2071,7 @@ namespace DandadanMatePlugin
         {
             try
             {
-                if (cfgHasSavedWinPos)
+                if (cfgHasSavedAnchor || cfgHasSavedWinPos)
                 {
                     IntPtr hwnd = GetUnityHwnd();
                     if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
@@ -2000,9 +2080,32 @@ namespace DandadanMatePlugin
                         int h = wr.Bottom - wr.Top;
                         if (w > 100 && h > 100)
                         {
-                            bool ok = MoveWindow(hwnd, cfgSavedWinX, cfgSavedWinY, w, h, true);
+                            int targetX = cfgSavedWinX;
+                            int targetY = cfgSavedWinY;
+                            if (cfgHasSavedAnchor)
+                            {
+                                var mons = new List<RECT>();
+                                EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hm, IntPtr hdc, ref RECT r, IntPtr d) =>
+                                {
+                                    var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                                    if (GetMonitorInfo(hm, ref mi)) mons.Add(mi.rcWork);
+                                    else mons.Add(r);
+                                    return true;
+                                }, IntPtr.Zero);
+                                if (mons.Count > 0)
+                                {
+                                    int idx = Mathf.Clamp(cfgSavedMonIndex, 0, mons.Count - 1);
+                                    RECT work = mons[idx];
+                                    int workW = Mathf.Max(1, work.Right - work.Left);
+                                    int workH = Mathf.Max(1, work.Bottom - work.Top);
+                                    targetX = Mathf.RoundToInt(work.Left + cfgSavedAnchorX * workW - w * 0.5f);
+                                    int targetBottom = Mathf.RoundToInt(work.Bottom - cfgSavedAnchorBottom * workH);
+                                    targetY = targetBottom - h;
+                                }
+                            }
+                            bool ok = MoveWindow(hwnd, targetX, targetY, w, h, true);
                             GetWindowRect(hwnd, out RECT after);
-                            DandadanBootstrap.Log($"RestoreWin[{tag}]: hwnd=0x{hwnd.ToInt64():X} before=({wr.Left},{wr.Top},{w}x{h}) req=({cfgSavedWinX},{cfgSavedWinY}) ok={ok} after=({after.Left},{after.Top})");
+                            DandadanBootstrap.Log($"RestoreWin[{tag}]: res={GetResolutionProfileKey()} before=({wr.Left},{wr.Top},{w}x{h}) req=({targetX},{targetY}) ok={ok} after=({after.Left},{after.Top})");
                         }
                     }
                 }
@@ -2388,9 +2491,31 @@ namespace DandadanMatePlugin
             if (speechBubbleTimer > 0f) speechBubbleTimer -= Time.deltaTime;
             UpdateVoiceExpressions(currAvatar);
 
-            // Periodic session persistence (only after initial restore finishes, every 2s)
+            // Detect live resolution/aspect ratio changes (e.g. Parsec connect/disconnect) and re-anchor + re-sync Sit Y-Off
             if (sessionRestored)
             {
+                resCheckTimer += Time.deltaTime;
+                if (resCheckTimer >= 1.5f)
+                {
+                    resCheckTimer = 0f;
+                    string curRes = GetResolutionProfileKey();
+                    if (!string.IsNullOrEmpty(lastMonitorResKey) && curRes != lastMonitorResKey)
+                    {
+                        DandadanBootstrap.Log($"Resolution changed: {lastMonitorResKey} -> {curRes}; re-anchoring & syncing Sit Y-Off");
+                        lastMonitorResKey = curRes;
+                        ApplySavedSessionOnce("resChange");
+                        if (!string.IsNullOrEmpty(activeSitClipKey))
+                        {
+                            ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
+                            sliderTextBufs.Remove("Sit Y-Off");
+                        }
+                    }
+                    else if (string.IsNullOrEmpty(lastMonitorResKey))
+                    {
+                        lastMonitorResKey = curRes;
+                    }
+                }
+
                 sessionSaveTimer += Time.deltaTime;
                 if (sessionSaveTimer >= 2.0f)
                 {
@@ -3044,8 +3169,8 @@ namespace DandadanMatePlugin
                     if (!sitOffsetInitialized) { liveSitYOffset = cfgHasSavedSitYOffset ? cfgSitYOffset : sitSlider.value; sitOffsetInitialized = true; }
                     bool hasSitPose = !string.IsNullOrEmpty(activeSitClipKey);
                     GUILayout.Label(hasSitPose
-                        ? $"<color=#BAE6FD>Active: <b>{GetActiveModelKey()}</b> / <b>{activeSitClipKey}</b></color>"
-                        : "<color=#94A3B8>Sit Pose: None (editing default fallback)</color>");
+                        ? $"<color=#BAE6FD>Active [{GetResolutionProfileKey()}]: <b>{GetActiveModelKey()}</b> / <b>{activeSitClipKey}</b></color>"
+                        : $"<color=#94A3B8>Sit Pose [{GetResolutionProfileKey()}]: None (default fallback)</color>");
                     float sitVal = GetSavedSitYOffset(activeSitClipKey);
                     if (DrawSlider("Sit Y-Off", ref sitVal, -0.5f, 0.5f, 0f))
                     {
