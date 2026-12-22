@@ -220,6 +220,8 @@ namespace DandadanMatePlugin
         private float cfgModelVolume = 0.45f;
         private bool cfgEnableGlobalHotkeys = true;
         private float cfgSitYOffset = 0f;
+        private float cfgRefTaskbarWorldY = float.NaN;
+        private float lastAppliedTbWorldY = float.NaN;
         private bool cfgHasSavedSitYOffset = false;
         private Dictionary<string, float> cfgPerSitYOffsets = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgResSitBias = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -470,6 +472,9 @@ namespace DandadanMatePlugin
                             if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgSitYOffset))
                                 cfgHasSavedSitYOffset = true;
                             break;
+                        case "RefTaskbarWorldY":
+                            float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRefTaskbarWorldY);
+                            break;
                         case "SnapToTaskbarTop": bool.TryParse(v, out cfgSnapToTaskbarTop); break;
                         case "ClipBehindTaskbar": bool.TryParse(v, out cfgClipBehindTaskbar); break;
                         case "Enable3DTaskbarDepth": bool.TryParse(v, out cfgEnable3DTaskbarDepth); break;
@@ -645,6 +650,7 @@ namespace DandadanMatePlugin
                     $"ModelVolume={cfgModelVolume.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableGlobalHotkeys={cfgEnableGlobalHotkeys}",
                     $"SitYOffset={cfgSitYOffset.ToString(CultureInfo.InvariantCulture)}",
+                    $"RefTaskbarWorldY={(float.IsNaN(cfgRefTaskbarWorldY) ? "" : cfgRefTaskbarWorldY.ToString(CultureInfo.InvariantCulture))}",
                     $"SnapToTaskbarTop={cfgSnapToTaskbarTop}",
                     $"ClipBehindTaskbar={cfgClipBehindTaskbar}",
                     $"Enable3DTaskbarDepth={cfgEnable3DTaskbarDepth}",
@@ -1929,6 +1935,29 @@ namespace DandadanMatePlugin
             return $"{Screen.width}x{Screen.height}";
         }
 
+        private float GetTaskbarWorldY()
+        {
+            var cam = Camera.main;
+            var av = GetCurrentAvatarObject();
+            if (cam == null || av == null) return float.NaN;
+            float depth = Mathf.Abs(av.transform.position.z - cam.transform.position.z);
+            float tbPx = GetCurrentMonitorTaskbarPixels();
+            return cam.ScreenToWorldPoint(new Vector3(Screen.width * 0.5f, tbPx, depth)).y;
+        }
+
+        private float GetWinYCompensation()
+        {
+            float curTbY = GetTaskbarWorldY();
+            if (float.IsNaN(curTbY)) return 0f;
+            if (float.IsNaN(cfgRefTaskbarWorldY))
+            {
+                cfgRefTaskbarWorldY = curTbY;
+                SaveConfig();
+                return 0f;
+            }
+            return curTbY - cfgRefTaskbarWorldY;
+        }
+
         private float GetResSitBias()
         {
             string res = GetResolutionProfileKey();
@@ -1937,7 +1966,7 @@ namespace DandadanMatePlugin
 
         private float GetSavedSitYOffset(string sitClipKey)
         {
-            float bias = GetResSitBias();
+            float bias = GetResSitBias() + GetWinYCompensation();
             if (string.IsNullOrEmpty(sitClipKey)) return cfgSitYOffset + bias;
             string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
@@ -1965,7 +1994,7 @@ namespace DandadanMatePlugin
 
         private void SetSavedSitYOffset(string sitClipKey, float val)
         {
-            float baseVal = val - GetResSitBias();
+            float baseVal = val - GetResSitBias() - GetWinYCompensation();
             if (string.IsNullOrEmpty(sitClipKey))
             {
                 cfgSitYOffset = baseVal;
@@ -2966,13 +2995,16 @@ namespace DandadanMatePlugin
                 postAvatarSwapReapplyTimer -= Time.deltaTime;
                 if (postAvatarSwapReapplyTimer <= 0f) delayedSwapFire = true;
             }
-            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire ||
+            float curTbWorldY = !string.IsNullOrEmpty(activeSitClipKey) ? GetTaskbarWorldY() : float.NaN;
+            bool tbWinYShifted = !float.IsNaN(curTbWorldY) && (float.IsNaN(lastAppliedTbWorldY) || Mathf.Abs(curTbWorldY - lastAppliedTbWorldY) > 0.001f);
+            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire || tbWinYShifted ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
                                      !string.Equals(curModelKeyNow, lastActiveModelKey, StringComparison.OrdinalIgnoreCase);
             if (modelOrSitChanged)
             {
                 lastSitClipKey = activeSitClipKey;
                 lastActiveModelKey = curModelKeyNow;
+                if (!float.IsNaN(curTbWorldY)) lastAppliedTbWorldY = curTbWorldY;
                 if (!string.IsNullOrEmpty(activeSitClipKey))
                 {
                     float poseOff = GetSavedSitYOffset(activeSitClipKey);
