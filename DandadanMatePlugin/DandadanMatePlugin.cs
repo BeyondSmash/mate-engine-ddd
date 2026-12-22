@@ -258,6 +258,7 @@ namespace DandadanMatePlugin
         private Vector2 animScroll = Vector2.zero;
         private int activeTab = 0; // 0=Visuals, 1=Audio, 2=Anims, 3=Hotkeys
         private float liveSitYOffset = 0f;
+        private string lastActiveModelKey = "";
         private bool sitOffsetInitialized = false;
         private bool wasBlockingDrag = false;
         private List<Behaviour> pausedDragBehaviours = new List<Behaviour>();
@@ -1858,7 +1859,12 @@ namespace DandadanMatePlugin
             }
             if (string.IsNullOrEmpty(hint)) return "default";
             var chars = hint.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray();
-            return chars.Length > 0 ? new string(chars) : "default";
+            string clean = chars.Length > 0 ? new string(chars) : "default";
+            // Canonicalize mesh names (Momo_Outfit_00/01/02) to VRM filenames (Momo_Ayase_00/01/02)
+            // so switching via Models tab vs MateEngine startup ALWAYS uses the exact same key!
+            if (clean.StartsWith("Momo_Outfit_", StringComparison.OrdinalIgnoreCase))
+                clean = "Momo_Ayase_" + clean.Substring("Momo_Outfit_".Length);
+            return clean;
         }
 
         private bool GetCurrentMonitorInfoEx(out RECT monRect, out RECT workRect, out int monIndex)
@@ -2920,9 +2926,13 @@ namespace DandadanMatePlugin
             }
 
             activeSitClipKey = GetActiveSitClipKey(anim);
-            if (!string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase))
+            string curModelKeyNow = GetActiveModelKey();
+            bool modelOrSitChanged = !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
+                                     !string.Equals(curModelKeyNow, lastActiveModelKey, StringComparison.OrdinalIgnoreCase);
+            if (modelOrSitChanged)
             {
                 lastSitClipKey = activeSitClipKey;
+                lastActiveModelKey = curModelKeyNow;
                 if (!string.IsNullOrEmpty(activeSitClipKey))
                 {
                     float poseOff = GetSavedSitYOffset(activeSitClipKey);
