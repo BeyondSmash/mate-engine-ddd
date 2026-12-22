@@ -3432,7 +3432,6 @@ namespace DandadanMatePlugin
                 GUILayout.Space(4);
                 GUILayout.Label("<color=#FDE68A><b>Turbo Granny & Others</b></color>");
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Turbo Granny Bugdoll")) SwitchAvatarVrm("TurboGranny_Bugdoll.vrm");
                 string catVrm = Path.Combine(cfgCompassRoot, "vrm_output", "TurboGranny_Cat.vrm");
                 if (File.Exists(catVrm) && GUILayout.Button("Turbo Granny Cat")) SwitchAvatarVrm("TurboGranny_Cat.vrm");
                 GUILayout.EndHorizontal();

@@ -88,6 +88,22 @@ FACIAL_PRESETS = [
 ]
 
 
+# TurboGranny_Cat uses Okarun's texture atlas which only has 8 cat eye rows (0..7) & 5 cat mouth rows (0..4)
+CAT_FACIAL_PRESETS = [
+    ("Blink_L", "blink_l", 2, None),
+    ("Blink_R", "blink_r", 2, None),
+    ("Joy",     "joy",     1, 1),
+    ("Fun",     "fun",     3, 1),
+    ("Angry",   "angry",   5, 3),
+    ("Sorrow",  "sorrow",  7, 4),
+    ("A",       "a",       None, 1),
+    ("I",       "i",       None, 2),
+    ("U",       "u",       None, 4),
+    ("E",       "e",       None, 3),
+    ("O",       "o",       None, 4),
+]
+
+
 def make_mtoon_material(name, tex_path, alpha_mode="OPAQUE"):
     mat = bpy.data.materials.new(name=name)
     mtoon = mat.vrm_addon_extension.mtoon1
@@ -447,7 +463,8 @@ def build_vrm(extracted_specs, out_vrm_path, title="Character", author="COMPASS_
 
     # Facial UV Spritesheet BlendShapeGroups
     if eye_mats or mouth_mats:
-        for disp_name, preset, eye_row, mouth_row in FACIAL_PRESETS:
+        presets_to_use = CAT_FACIAL_PRESETS if "turbogranny_cat" in title.lower() else FACIAL_PRESETS
+        for disp_name, preset, eye_row, mouth_row in presets_to_use:
             bsg = vrm0.blend_shape_master.blend_shape_groups.add()
             bsg.name = disp_name
             bsg.preset_name = preset

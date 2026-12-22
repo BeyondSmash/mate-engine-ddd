@@ -205,9 +205,10 @@ def main():
 
     # Compute torso shoulder socket reference from arm proximal ends (minimum Z vertices of each arm)
     def tpose_arm(arm_idx_list, side_sign):
-        """Rotate arm (side_sign = -1 for Left/-X, +1 for Right/+X) into horizontal T-pose along side_sign * X."""
+        """Rotate arm (side_sign = -1 for Left/-X, +1 for Right/+X) into horizontal T-pose along side_sign * X,
+        and shorten arm length by 0.52x for cute stubby Maneki-neko proportions."""
         if not arm_idx_list:
-            return np.array([side_sign * 0.095, 0.34, -0.02]), np.array([side_sign * 0.30, 0.34, -0.02])
+            return np.array([side_sign * 0.095, 0.34, -0.02]), np.array([side_sign * 0.22, 0.34, -0.02])
         idx = np.array(arm_idx_list, dtype=np.int32)
         pts = new_verts[idx]
         # Proximal shoulder end = average of back-most 15% vertices (smallest Z)
@@ -220,28 +221,38 @@ def main():
         target_dir = np.array([float(side_sign), 0.0, 0.0], dtype=np.float64)
         R = rot_matrix_from_a_to_b(axis, target_dir)
 
-        # Anchor shoulder cleanly into torso side at (side_sign * 0.088, sh_pt[1], -0.02)
+        # Anchor shoulder cleanly into torso side at (side_sign * 0.088, sh_pt[1], -0.025)
         anchor = np.array([side_sign * 0.088, float(sh_pt[1]) + 0.005, -0.025], dtype=np.float64)
-        rel = pts - sh_pt
-        new_verts[idx] = (rel @ R.T) + anchor
+        rel = (pts - sh_pt) @ R.T
+        # Shorten length along X (arm axis) by 0.52x while preserving paw thickness in Y/Z
+        rel[:, 0] *= 0.52
+        new_verts[idx] = rel + anchor
         new_normals[idx] = new_normals[idx] @ R.T
-        tip_new = anchor + target_dir * arm_len
+        tip_new = anchor + target_dir * (arm_len * 0.52)
         return anchor, tip_new
 
     l_sh, l_tip = tpose_arm(left_arm_verts, -1)
     r_sh, r_tip = tpose_arm(right_arm_verts, +1)
 
-    # Re-center legs slightly forward in Z if needed, and compute leg joint coordinates
-    def get_leg_bounds(leg_idx_list, side_sign):
+    # Shorten back legs vertically by 0.55x from the hip socket down for stubby cat proportions
+    def shorten_leg(leg_idx_list, side_sign):
         if not leg_idx_list:
-            return np.array([side_sign * 0.06, 0.19, -0.06]), np.array([side_sign * 0.06, 0.02, -0.06])
-        pts = new_verts[np.array(leg_idx_list, dtype=np.int32)]
+            return np.array([side_sign * 0.06, 0.19, -0.06]), np.array([side_sign * 0.06, 0.09, -0.06])
+        idx = np.array(leg_idx_list, dtype=np.int32)
+        pts = new_verts[idx]
+        hip_y_top = float(pts[:, 1].max())
+        pts[:, 1] = hip_y_top - (hip_y_top - pts[:, 1]) * 0.55
+        new_verts[idx] = pts
         cx = float(pts[:, 0].mean())
         cz = float(pts[:, 2].mean())
-        return np.array([cx, float(pts[:, 1].max()) - 0.015, cz]), np.array([cx, float(pts[:, 1].min()) + 0.02, cz])
+        return np.array([cx, hip_y_top - 0.012, cz]), np.array([cx, float(pts[:, 1].min()) + 0.015, cz])
 
-    l_hip, l_foot = get_leg_bounds(left_leg_verts, -1)
-    r_hip, r_foot = get_leg_bounds(right_leg_verts, +1)
+    l_hip, l_foot = shorten_leg(left_leg_verts, -1)
+    r_hip, r_foot = shorten_leg(right_leg_verts, +1)
+
+    # Push gold coin slightly forward (+1.5cm in +Z) so it never clips through the belly when leaning forward
+    if coin_verts:
+        new_verts[np.array(coin_verts, dtype=np.int32), 2] += 0.015
 
     # Shift legs forward slightly to align with torso center Z if pitch moved them behind -0.08
     torso_mask = part_of_vert == "torso"
@@ -254,6 +265,77 @@ def main():
                 new_verts[np.array(lst, dtype=np.int32), 2] += dz_leg
         l_hip[2] += dz_leg; l_foot[2] += dz_leg
         r_hip[2] += dz_leg; r_foot[2] += dz_leg
+
+    # Cap the geometric hole on the back of the torso (just above the tail, Z < -0.10, |X| < 0.06)
+    from collections import Counter
+    pos_keys = {}
+    weld_remap = np.zeros(len(new_verts), dtype=int)
+    weld_repr = []
+    for i, p in enumerate(new_verts):
+        k = (round(float(p[0]) * 2000), round(float(p[1]) * 2000), round(float(p[2]) * 2000))
+        if k not in pos_keys:
+            pos_keys[k] = len(weld_repr)
+            weld_repr.append(i)
+        weld_remap[i] = pos_keys[k]
+    ec = Counter()
+    for a, b, c in new_tris:
+        ra, rb, rc = weld_remap[a], weld_remap[b], weld_remap[c]
+        for u, w in ((ra, rb), (rb, rc), (rc, ra)):
+            if u != w:
+                ec[(min(u, w), max(u, w))] += 1
+    badj = defaultdict(list)
+    for (u, w), cnt in ec.items():
+        if cnt == 1:
+            badj[u].append(w); badj[w].append(u)
+    bvis = set()
+    cap_tris = []
+    cap_verts = []
+    cap_norms = []
+    cap_uvs = []
+    cap_parts = []
+    for start in list(badj.keys()):
+        if start in bvis:
+            continue
+        stk = [start]; bvis.add(start); loop = []
+        while stk:
+            u = stk.pop(); loop.append(u)
+            for w in badj[u]:
+                if w not in bvis:
+                    bvis.add(w); stk.append(w)
+        orig_idxs = [weld_repr[u] for u in loop]
+        pts = new_verts[orig_idxs]
+        # Match the back hole above the tail (8..16 verts, behind Z < -0.10, mid-back Y in 0.20..0.38, centered |X| < 0.07)
+        if 6 <= len(loop) <= 18 and pts[:, 2].max() < -0.10 and abs(pts[:, 0].mean()) < 0.03 and 0.20 < pts[:, 1].mean() < 0.38:
+            ctr = pts.mean(axis=0)
+            ctr[2] -= 0.008  # slight outward back-curve bulge
+            # Order loop vertices clockwise in XY (so normal points -Z, outward from back)
+            angles = np.arctan2(pts[:, 1] - ctr[1], pts[:, 0] - ctr[0])
+            order = np.argsort(angles)
+            ordered_v = [orig_idxs[k] for k in order]
+            center_vi = len(new_verts) + len(cap_verts)
+            cap_verts.append(ctr)
+            cap_norms.append(np.array([0.0, 0.0, -1.0], dtype=np.float64))
+            cap_uvs.append(np.array([0.55, 0.54], dtype=np.float32))
+            cap_parts.append("torso")
+            for k in range(len(ordered_v)):
+                v0 = ordered_v[k]
+                v1 = ordered_v[(k + 1) % len(ordered_v)]
+                # Check winding so normal points -Z (outward back)
+                p0, p1 = new_verts[v0], new_verts[v1]
+                nrm = np.cross(p1 - ctr, p0 - ctr)
+                if nrm[2] < 0:
+                    cap_tris.append([center_vi, v1, v0])
+                else:
+                    cap_tris.append([center_vi, v0, v1])
+            print(f"Capped back hole above tail ({len(ordered_v)} rim verts, {len(ordered_v)} new tris)")
+
+    if cap_verts:
+        new_verts = np.vstack([new_verts, np.array(cap_verts, dtype=np.float64)])
+        new_normals = np.vstack([new_normals, np.array(cap_norms, dtype=np.float64)])
+        new_uv0 = np.vstack([new_uv0, np.array(cap_uvs, dtype=np.float32)])
+        new_tris = np.vstack([new_tris, np.array(cap_tris, dtype=np.int32)])
+        new_tri_mats = np.zeros(len(new_tris), dtype=np.int32)
+        part_of_vert = np.concatenate([part_of_vert, np.array(cap_parts, dtype=object)])
 
     # Re-ground bottom at Y=0
     min_y_final = float(new_verts[:, 1].min())
@@ -324,7 +406,7 @@ def main():
         elif p == "collar":
             set_w(vi, 2, 0.85, 3, 0.15)  # Spine1 / Neck
         elif p == "coin":
-            set_w(vi, 1, 0.55, 2, 0.45)  # Rigid on chest/spine
+            set_w(vi, 2, 1.0)  # Rigid on upper chest/Spine1 (hangs cleanly from bell without belly clipping)
         elif p == "tail":
             set_w(vi, 0, 1.0)  # Hips
         elif p == "left_arm":
