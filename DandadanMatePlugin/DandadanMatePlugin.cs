@@ -262,6 +262,8 @@ namespace DandadanMatePlugin
         private int activeTab = 0; // 0=Visuals, 1=Audio, 2=Anims, 3=Hotkeys
         private float liveSitYOffset = 0f;
         private string lastActiveModelKey = "";
+        private int lastAvatarInstanceId = 0;
+        private float postAvatarSwapReapplyTimer = 0f;
         private bool sitOffsetInitialized = false;
         private bool wasBlockingDrag = false;
         private List<Behaviour> pausedDragBehaviours = new List<Behaviour>();
@@ -2043,6 +2045,9 @@ namespace DandadanMatePlugin
             {
                 if (sitSlider.minValue > -2.0f) sitSlider.minValue = -2.0f;
                 if (sitSlider.maxValue < 2.0f) sitSlider.maxValue = 2.0f;
+                // Force Slider.onValueChanged to fire even if value already matches (crucial after VRMLoader.LoadVRM swap!)
+                if (Mathf.Abs(sitSlider.value - val) < 0.0001f)
+                    sitSlider.value = val + 0.0002f;
                 sitSlider.value = val;
             }
             foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
@@ -2948,7 +2953,21 @@ namespace DandadanMatePlugin
 
             activeSitClipKey = GetActiveSitClipKey(anim);
             string curModelKeyNow = GetActiveModelKey();
-            bool modelOrSitChanged = !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
+            int curAvatarId = currAvatar.GetInstanceID();
+            bool avatarObjSwapped = (curAvatarId != lastAvatarInstanceId);
+            if (avatarObjSwapped)
+            {
+                lastAvatarInstanceId = curAvatarId;
+                postAvatarSwapReapplyTimer = 0.45f; // re-apply again after VRMLoader post-spawn setup settles
+            }
+            bool delayedSwapFire = false;
+            if (postAvatarSwapReapplyTimer > 0f)
+            {
+                postAvatarSwapReapplyTimer -= Time.deltaTime;
+                if (postAvatarSwapReapplyTimer <= 0f) delayedSwapFire = true;
+            }
+            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire ||
+                                     !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
                                      !string.Equals(curModelKeyNow, lastActiveModelKey, StringComparison.OrdinalIgnoreCase);
             if (modelOrSitChanged)
             {
