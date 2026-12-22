@@ -142,6 +142,13 @@ namespace DandadanMatePlugin
         private bool prevComboF = false;
         private bool prevComboA = false;
         private bool avatarFrozen = false;
+        private float blinkHoldTimer = 0f;
+        private bool blinkSuppressUntilReset = false;
+        private float cfgBlinkMaxHold = 0.065f; // ~65ms crisp anime blink hold (4 frames @ 60fps)
+        private float occluderScanTimer = 0f;
+        private readonly List<Renderer> cachedOccluderRenderers = new List<Renderer>();
+        private bool manualSitYApplied = false;
+        private float manualSitBaseY = float.NaN;
         private int currentMonitorIndex = 0;
 
         // Settings
@@ -2930,10 +2937,42 @@ namespace DandadanMatePlugin
             {
                 // Keep AvatarWindowHandler.windowSitYOffset continuously synced to this model+pose's value
                 float poseOff = GetSavedSitYOffset(activeSitClipKey);
+                bool whSitting = false;
                 foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
                 {
-                    if (wh != null) SetField(wh, "windowSitYOffset", poseOff);
+                    if (wh != null)
+                    {
+                        SetField(wh, "windowSitYOffset", poseOff);
+                        if (GetField(wh, "wasSitting") is bool ws && ws) whSitting = true;
+                    }
                 }
+                // When previewing a Sit clip manually from the Anims tab (not in AvatarWindowHandler sitting mode),
+                // apply Sit Y-Off directly to the avatar's Y position so the slider moves her live!
+                if (mainGraphActive && !whSitting)
+                {
+                    if (!manualSitYApplied || float.IsNaN(manualSitBaseY))
+                        manualSitBaseY = currAvatar.transform.position.y;
+                    Vector3 p = currAvatar.transform.position;
+                    p.y = manualSitBaseY + poseOff;
+                    currAvatar.transform.position = p;
+                    manualSitYApplied = true;
+                }
+                else if (manualSitYApplied)
+                {
+                    manualSitYApplied = false;
+                    manualSitBaseY = float.NaN;
+                }
+            }
+            else if (manualSitYApplied)
+            {
+                if (!float.IsNaN(manualSitBaseY))
+                {
+                    Vector3 p = currAvatar.transform.position;
+                    p.y = manualSitBaseY;
+                    currAvatar.transform.position = p;
+                }
+                manualSitYApplied = false;
+                manualSitBaseY = float.NaN;
             }
 
             bool sittingOrDrag = IsAvatarSittingOrDragging(anim);
@@ -3022,10 +3061,76 @@ namespace DandadanMatePlugin
 
             // Clip bottom strip below taskbar top edge when sitting (so body tucks cleanly behind taskbar)
             EnsureFlatOpacityEffect();
+            bool isSittingNow = !string.IsNullOrEmpty(activeSitClipKey);
+            bool clipThisPose = isSittingNow && GetSavedSitClip(activeSitClipKey);
             if (flatOpacityEffect != null)
             {
-                bool isSittingNow = !string.IsNullOrEmpty(activeSitClipKey);
-                flatOpacityEffect.ClipBottomPx = (isSittingNow && GetSavedSitClip(activeSitClipKey)) ? GetCurrentMonitorTaskbarPixels() : 0f;
+                flatOpacityEffect.ClipBottomPx = clipThisPose ? GetCurrentMonitorTaskbarPixels() : 0f;
+            }
+
+            // Disable MateEngineX's invisible 3D taskbar/window Occluder quads when NOT clipping behind taskbar,
+            // so hands, fingers, knees, and feet render 100% cleanly over the taskbar without depth-mask holes!
+            occluderScanTimer -= Time.deltaTime;
+            if (occluderScanTimer <= 0f)
+            {
+                occluderScanTimer = 1.0f;
+                cachedOccluderRenderers.Clear();
+                foreach (var r in FindObjectsByType<Renderer>(FindObjectsSortMode.None))
+                {
+                    if (r == null) continue;
+                    string rn = r.gameObject.name;
+                    string pn = r.transform.parent != null ? r.transform.parent.name : "";
+                    if (rn.IndexOf("Occluder", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        pn.IndexOf("Occluder", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        cachedOccluderRenderers.Add(r);
+                    }
+                }
+            }
+            if (cachedOccluderRenderers.Count > 0)
+            {
+                bool allowOccluders = !isSittingNow || clipThisPose;
+                for (int i = 0; i < cachedOccluderRenderers.Count; i++)
+                {
+                    var r = cachedOccluderRenderers[i];
+                    if (r != null && r.enabled != allowOccluders)
+                        r.enabled = allowOccluders;
+                }
+            }
+
+            // Crisp blink hold cap (~65ms / 4 frames @ 60fps) so MateEngineX doesn't hold eyes shut too long
+            if (!avatarFrozen)
+            {
+                try
+                {
+                    var proxy = currAvatar.GetComponentInChildren<VRM.VRMBlendShapeProxy>();
+                    if (proxy != null)
+                    {
+                        var bk = VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Blink);
+                        float curBlink = proxy.GetValue(bk);
+                        if (curBlink > 0.5f)
+                        {
+                            if (!blinkSuppressUntilReset)
+                            {
+                                blinkHoldTimer += Time.deltaTime;
+                                if (blinkHoldTimer >= cfgBlinkMaxHold)
+                                    blinkSuppressUntilReset = true;
+                            }
+                            if (blinkSuppressUntilReset)
+                            {
+                                proxy.ImmediatelySetValue(bk, 0f);
+                                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Blink_L), 0f);
+                                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Blink_R), 0f);
+                            }
+                        }
+                        else if (curBlink < 0.15f)
+                        {
+                            blinkHoldTimer = 0f;
+                            blinkSuppressUntilReset = false;
+                        }
+                    }
+                }
+                catch { }
             }
 
             // Per-pose sitting bone tilt adjustments (Spine, LeftUpperLeg, RightUpperLeg)
