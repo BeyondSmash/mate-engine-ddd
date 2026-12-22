@@ -221,7 +221,6 @@ namespace DandadanMatePlugin
         private bool cfgEnableGlobalHotkeys = true;
         private float cfgSitYOffset = 0f;
         private float cfgRefTaskbarWorldY = float.NaN;
-        private float lastAppliedTbWorldY = float.NaN;
         private bool cfgHasSavedSitYOffset = false;
         private Dictionary<string, float> cfgPerSitYOffsets = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgResSitBias = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -266,6 +265,7 @@ namespace DandadanMatePlugin
         private string lastActiveModelKey = "";
         private int lastAvatarInstanceId = 0;
         private float postAvatarSwapReapplyTimer = 0f;
+        private float postAvatarSwapReapplyTimer2 = 0f;
         private bool sitOffsetInitialized = false;
         private bool wasBlockingDrag = false;
         private List<Behaviour> pausedDragBehaviours = new List<Behaviour>();
@@ -2976,13 +2976,19 @@ namespace DandadanMatePlugin
             if (avatarObjSwapped)
             {
                 lastAvatarInstanceId = curAvatarId;
-                postAvatarSwapReapplyTimer = 0.45f; // re-apply again after VRMLoader post-spawn setup settles
+                postAvatarSwapReapplyTimer = 0.30f;  // pass 1 after VRMLoader spawn
+                postAvatarSwapReapplyTimer2 = 1.00f; // pass 2 after SaveLoadHandler / AvatarWindowHandler settle
             }
             bool delayedSwapFire = false;
             if (postAvatarSwapReapplyTimer > 0f)
             {
                 postAvatarSwapReapplyTimer -= Time.deltaTime;
                 if (postAvatarSwapReapplyTimer <= 0f) delayedSwapFire = true;
+            }
+            if (postAvatarSwapReapplyTimer2 > 0f)
+            {
+                postAvatarSwapReapplyTimer2 -= Time.deltaTime;
+                if (postAvatarSwapReapplyTimer2 <= 0f) delayedSwapFire = true;
             }
             bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
@@ -3005,11 +3011,19 @@ namespace DandadanMatePlugin
             }
             else if (!string.IsNullOrEmpty(activeSitClipKey))
             {
-                // Keep AvatarWindowHandler.windowSitYOffset continuously synced to this model+pose's value
+                // Keep both UI Slider (onValueChanged) and AvatarWindowHandler.windowSitYOffset continuously synced
                 float poseOff = GetSavedSitYOffset(activeSitClipKey);
-                foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
+                var sld = GetSitYOffsetSlider();
+                if (sld != null && Mathf.Abs(sld.value - poseOff) > 0.0005f)
                 {
-                    if (wh != null) SetField(wh, "windowSitYOffset", poseOff);
+                    ApplySitYOffsetDirect(poseOff);
+                }
+                else
+                {
+                    foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
+                    {
+                        if (wh != null) SetField(wh, "windowSitYOffset", poseOff);
+                    }
                 }
             }
 
