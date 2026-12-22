@@ -1882,7 +1882,10 @@ namespace DandadanMatePlugin
         private float GetSavedSitBone(Dictionary<string, float> dict, string sitClipKey)
         {
             if (string.IsNullOrEmpty(sitClipKey)) return 0f;
+            string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
+            if (dict.TryGetValue($"{res}__{mk}__{sitClipKey}", out float rmv)) return rmv;
+            if (dict.TryGetValue($"{res}__{sitClipKey}", out float rbv)) return rbv;
             if (dict.TryGetValue($"{mk}__{sitClipKey}", out float mv)) return mv;
             if (dict.TryGetValue(sitClipKey, out float bv)) return bv;
             return 0f;
@@ -1891,10 +1894,11 @@ namespace DandadanMatePlugin
         private void SetSavedSitBone(Dictionary<string, float> dict, string sitClipKey, float val)
         {
             if (string.IsNullOrEmpty(sitClipKey)) return;
+            string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
-            dict[$"{mk}__{sitClipKey}"] = val;
+            dict[$"{res}__{mk}__{sitClipKey}"] = val;
             if (mk.EndsWith("_00", StringComparison.OrdinalIgnoreCase))
-                dict[sitClipKey] = val;
+                dict[$"{res}__{sitClipKey}"] = val;
         }
 
         private void ApplySitYOffsetDirect(float val)
