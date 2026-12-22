@@ -211,6 +211,7 @@ namespace DandadanMatePlugin
         private float cfgSitYOffset = 0f;
         private bool cfgHasSavedSitYOffset = false;
         private Dictionary<string, float> cfgPerSitYOffsets = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgResSitBias = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitSpine = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitLLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitRLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -513,6 +514,12 @@ namespace DandadanMatePlugin
                                 if (!string.IsNullOrEmpty(poseKey))
                                     cfgPerSitYOffsets[poseKey] = poseOff;
                             }
+                            else if (k.StartsWith("ResSitBias_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float rbVal))
+                            {
+                                string rk = k.Substring("ResSitBias_".Length).Trim();
+                                if (!string.IsNullOrEmpty(rk)) cfgResSitBias[rk] = rbVal;
+                            }
                             else if (k.StartsWith("SitSpine_", StringComparison.OrdinalIgnoreCase) &&
                                 float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float spVal))
                             {
@@ -613,6 +620,8 @@ namespace DandadanMatePlugin
                 };
                 foreach (var kv in cfgPerSitYOffsets.OrderBy(x => x.Key))
                     lines.Add($"SitYOffset_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgResSitBias.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.0001f) lines.Add($"ResSitBias_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitSpine.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitSpine_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitLLeg.OrderBy(x => x.Key))
@@ -1827,39 +1836,47 @@ namespace DandadanMatePlugin
             return $"{Screen.width}x{Screen.height}";
         }
 
+        private float GetResSitBias()
+        {
+            string res = GetResolutionProfileKey();
+            return cfgResSitBias.TryGetValue(res, out float b) ? b : 0f;
+        }
+
         private float GetSavedSitYOffset(string sitClipKey)
         {
-            if (string.IsNullOrEmpty(sitClipKey)) return cfgSitYOffset;
+            float bias = GetResSitBias();
+            if (string.IsNullOrEmpty(sitClipKey)) return cfgSitYOffset + bias;
             string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
-            // 1. Exact resolution + model + pose
+            // 1. Exact resolution + model + pose (already calibrated for this res -> no double bias)
             if (cfgPerSitYOffsets.TryGetValue($"{res}__{mk}__{sitClipKey}", out float resModelVal))
-                return resModelVal;
-            // 2. Exact resolution + base pose (Outfit 1 on this resolution)
+                return resModelVal + bias;
+            // 2. Exact resolution + base pose
             if (cfgPerSitYOffsets.TryGetValue($"{res}__{sitClipKey}", out float resBaseVal))
-                return resBaseVal;
-            // 3. Model + pose (any resolution fallback)
+                return resBaseVal + bias;
+            // 3. Model + pose (any resolution fallback + this resolution's global bias!)
             if (cfgPerSitYOffsets.TryGetValue($"{mk}__{sitClipKey}", out float modelVal))
-                return modelVal;
-            // 4. Base pose fallback
+                return modelVal + bias;
+            // 4. Base pose fallback + this resolution's global bias
             if (cfgPerSitYOffsets.TryGetValue(sitClipKey, out float baseVal))
-                return baseVal;
-            return cfgSitYOffset;
+                return baseVal + bias;
+            return cfgSitYOffset + bias;
         }
 
         private void SetSavedSitYOffset(string sitClipKey, float val)
         {
+            float baseVal = val - GetResSitBias();
             if (string.IsNullOrEmpty(sitClipKey))
             {
-                cfgSitYOffset = val;
+                cfgSitYOffset = baseVal;
                 cfgHasSavedSitYOffset = true;
                 return;
             }
             string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
-            cfgPerSitYOffsets[$"{res}__{mk}__{sitClipKey}"] = val;
+            cfgPerSitYOffsets[$"{res}__{mk}__{sitClipKey}"] = baseVal;
             if (mk.EndsWith("_00", StringComparison.OrdinalIgnoreCase))
-                cfgPerSitYOffsets[$"{res}__{sitClipKey}"] = val;
+                cfgPerSitYOffsets[$"{res}__{sitClipKey}"] = baseVal;
         }
 
         private float GetSavedSitBone(Dictionary<string, float> dict, string sitClipKey)
@@ -3174,6 +3191,17 @@ namespace DandadanMatePlugin
                     GUILayout.Label(hasSitPose
                         ? $"<color=#BAE6FD>Active [{GetResolutionProfileKey()}]: <b>{GetActiveModelKey()}</b> / <b>{activeSitClipKey}</b></color>"
                         : $"<color=#94A3B8>Sit Pose [{GetResolutionProfileKey()}]: None (default fallback)</color>");
+                    float resBias = GetResSitBias();
+                    if (DrawSlider("Res Y Bias", ref resBias, -0.5f, 0.5f, 0f))
+                    {
+                        cfgResSitBias[GetResolutionProfileKey()] = resBias;
+                        if (hasSitPose)
+                        {
+                            ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
+                            sliderTextBufs.Remove("Sit Y-Off");
+                        }
+                        SaveConfig();
+                    }
                     float sitVal = GetSavedSitYOffset(activeSitClipKey);
                     if (DrawSlider("Sit Y-Off", ref sitVal, -0.5f, 0.5f, 0f))
                     {
