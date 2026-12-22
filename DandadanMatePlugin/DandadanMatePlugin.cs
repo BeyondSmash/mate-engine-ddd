@@ -3149,15 +3149,22 @@ namespace DandadanMatePlugin
                     Vector3 tl = cam.ScreenToWorldPoint(new Vector3(0f, tbPx, planeDist));
 
                     Vector3 center = 0.25f * (bl + tr + br + tl);
-                    float widthW = Vector3.Distance(bl, br) * 1.6f;
-                    float heightW = Vector3.Distance(bl, tl) * 1.15f;
+                    float widthW = Vector3.Distance(bl, br) * 1.25f;
+                    float heightW = Vector3.Distance(bl, tl);
                     float depthYaw = GetSavedSitBone(cfgPerSitDepthYaw, activeSitClipKey);
 
-                    // Pivot around the avatar's X on the taskbar plane so angling Yaw sweeps cleanly through left/right limbs
-                    Vector3 avScreen = cam.WorldToScreenPoint(currAvatar.transform.position);
-                    Vector3 avPivot = cam.ScreenToWorldPoint(new Vector3(avScreen.x, tbPx * 0.5f, planeDist));
-                    taskbarDepthQuad.transform.position = avPivot;
-                    taskbarDepthQuad.transform.rotation = Quaternion.AngleAxis(depthYaw, cam.transform.up) * cam.transform.rotation;
+                    if (Mathf.Abs(depthYaw) > 0.1f)
+                    {
+                        Vector3 avScreen = cam.WorldToScreenPoint(currAvatar.transform.position);
+                        Vector3 avPivot = cam.ScreenToWorldPoint(new Vector3(avScreen.x, tbPx * 0.5f, planeDist));
+                        taskbarDepthQuad.transform.position = avPivot;
+                        taskbarDepthQuad.transform.rotation = Quaternion.AngleAxis(depthYaw, cam.transform.up) * cam.transform.rotation;
+                    }
+                    else
+                    {
+                        taskbarDepthQuad.transform.position = center;
+                        taskbarDepthQuad.transform.rotation = cam.transform.rotation;
+                    }
                     taskbarDepthQuad.transform.localScale = new Vector3(widthW, heightW, 1f);
                 }
             }
@@ -3555,13 +3562,13 @@ namespace DandadanMatePlugin
                     if (cfgEnable3DTaskbarDepth && !string.IsNullOrEmpty(activeSitClipKey))
                     {
                         float dzV = GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey);
-                        if (DrawSlider("Taskbar Depth Z", ref dzV, -1.0f, 1.0f, 0f))
+                        if (DrawSlider("Taskbar Depth Z", ref dzV, -0.5f, 0.5f, 0f))
                         {
                             SetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey, dzV);
                             SaveConfig();
                         }
                         float dyV = GetSavedSitBone(cfgPerSitDepthYaw, activeSitClipKey);
-                        if (DrawSlider("Taskbar Depth Yaw", ref dyV, -60f, 60f, 0f))
+                        if (DrawSlider("Taskbar Depth Yaw", ref dyV, -35f, 35f, 0f))
                         {
                             SetSavedSitBone(cfgPerSitDepthYaw, activeSitClipKey, dyV);
                             SaveConfig();
