@@ -204,6 +204,7 @@ namespace DandadanMatePlugin
         private string cfgStartupAudioMomo = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_dm00_home_start01.wav";
         private string cfgStartupAudioOkarun = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_do00_home_start01.wav";
         private string cfgStartupAudioTurbo = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_do00_taunt01.wav";
+        private string cfgStartupAudioCat = "";
         private float cfgStartupVolume = 0.40f;
         private bool cfgMuteModels = false;
         private float cfgModelVolume = 0.45f;
@@ -217,6 +218,7 @@ namespace DandadanMatePlugin
         private Dictionary<string, float> cfgPerSitRLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, bool> cfgPerSitClip = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelHeadMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgModelSpineMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelHeadPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelBodyPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private bool cfgClipBehindTaskbar = true;
@@ -446,6 +448,7 @@ namespace DandadanMatePlugin
                         case "StartupAudioMomo": cfgStartupAudioMomo = v; break;
                         case "StartupAudioOkarun": cfgStartupAudioOkarun = v; break;
                         case "StartupAudioTurbo": cfgStartupAudioTurbo = v; break;
+                        case "StartupAudioCat": cfgStartupAudioCat = v; break;
                         case "StartupVolume": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgStartupVolume); break;
                         case "MuteModels": bool.TryParse(v, out cfgMuteModels); break;
                         case "ModelVolume": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelVolume); break;
@@ -554,6 +557,12 @@ namespace DandadanMatePlugin
                                 string mk = k.Substring("HeadMaxRot_".Length).Trim();
                                 if (!string.IsNullOrEmpty(mk)) cfgModelHeadMaxRot[mk] = hmVal;
                             }
+                            else if (k.StartsWith("SpineMaxRot_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float smVal))
+                            {
+                                string mk = k.Substring("SpineMaxRot_".Length).Trim();
+                                if (!string.IsNullOrEmpty(mk)) cfgModelSpineMaxRot[mk] = smVal;
+                            }
                             else if (k.StartsWith("HeadPitch_", StringComparison.OrdinalIgnoreCase) &&
                                 float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float hpVal))
                             {
@@ -604,6 +613,7 @@ namespace DandadanMatePlugin
                     $"StartupAudioMomo={cfgStartupAudioMomo}",
                     $"StartupAudioOkarun={cfgStartupAudioOkarun}",
                     $"StartupAudioTurbo={cfgStartupAudioTurbo}",
+                    $"StartupAudioCat={cfgStartupAudioCat}",
                     $"StartupVolume={cfgStartupVolume.ToString(CultureInfo.InvariantCulture)}",
                     $"MuteModels={cfgMuteModels}",
                     $"ModelVolume={cfgModelVolume.ToString(CultureInfo.InvariantCulture)}",
@@ -660,6 +670,8 @@ namespace DandadanMatePlugin
                     lines.Add($"SitClip_{kv.Key}={kv.Value}");
                 foreach (var kv in cfgModelHeadMaxRot.OrderBy(x => x.Key))
                     lines.Add($"HeadMaxRot_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgModelSpineMaxRot.OrderBy(x => x.Key))
+                    lines.Add($"SpineMaxRot_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelHeadPitch.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"HeadPitch_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelBodyPitch.OrderBy(x => x.Key))
@@ -903,6 +915,7 @@ namespace DandadanMatePlugin
             }
             if (string.IsNullOrEmpty(hint)) return "momo";
             string lower = hint.ToLowerInvariant();
+            if (lower.Contains("turbogranny") || lower.Contains("granny")) return "cat";
             if (lower.Contains("okarun") && lower.Contains("turbo")) return "turbo";
             if (lower.Contains("okarun")) return "okarun";
             return "momo";
@@ -917,6 +930,8 @@ namespace DandadanMatePlugin
         private string GetEffectiveStartupAudioPath()
         {
             string key = GetActiveCharacterKey();
+            if (key == "cat")
+                return (!string.IsNullOrEmpty(cfgStartupAudioCat) && File.Exists(cfgStartupAudioCat)) ? cfgStartupAudioCat : "";
             string perChar = key == "turbo" ? cfgStartupAudioTurbo : (key == "okarun" ? cfgStartupAudioOkarun : cfgStartupAudioMomo);
             if (!string.IsNullOrEmpty(perChar) && File.Exists(perChar)) return perChar;
             return cfgCustomStartupAudio;
@@ -1958,6 +1973,13 @@ namespace DandadanMatePlugin
             string mk = GetActiveModelKey();
             if (cfgModelHeadMaxRot.TryGetValue(mk, out float v)) return v;
             return mk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0 ? 22f : 90f;
+        }
+
+        private float GetModelSpineMaxRot()
+        {
+            string mk = GetActiveModelKey();
+            if (cfgModelSpineMaxRot.TryGetValue(mk, out float v)) return v;
+            return mk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0 ? 18f : 90f;
         }
 
         private float GetModelHeadPitch()
@@ -3042,11 +3064,21 @@ namespace DandadanMatePlugin
                 catch { }
             }
 
-            // Per-model Head/Neck rotation gate + default Head/Body pitch
+            // Per-model Spine/Head/Neck rotation gates + default Head/Body pitch
             if (anim != null)
             {
                 try
                 {
+                    float maxSpineDeg = GetModelSpineMaxRot();
+                    if (maxSpineDeg < 89.5f)
+                    {
+                        Transform sp = anim.GetBoneTransform(HumanBodyBones.Spine);
+                        Transform ch = anim.GetBoneTransform(HumanBodyBones.Chest);
+                        Transform uch = anim.GetBoneTransform(HumanBodyBones.UpperChest);
+                        if (sp != null) sp.localRotation = Quaternion.RotateTowards(Quaternion.identity, sp.localRotation, maxSpineDeg);
+                        if (ch != null) ch.localRotation = Quaternion.RotateTowards(Quaternion.identity, ch.localRotation, maxSpineDeg * 0.8f);
+                        if (uch != null) uch.localRotation = Quaternion.RotateTowards(Quaternion.identity, uch.localRotation, maxSpineDeg * 0.65f);
+                    }
                     float maxHeadDeg = GetModelHeadMaxRot();
                     if (maxHeadDeg < 89.5f)
                     {
@@ -3347,12 +3379,23 @@ namespace DandadanMatePlugin
                 }
                 if (DrawSlider("Foot Pitch", ref cfgFootPitch, -30f, 30f, 0f))
                     SaveConfig();
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
                 string activeMk = GetActiveModelKey();
                 bool isCatModel = activeMk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0;
+                DrawSectionHeader($"MODEL POSE & LIMITS ({activeMk})", "#6EE7B7");
                 float headMaxRot = GetModelHeadMaxRot();
                 if (DrawSlider("Head Rot Max", ref headMaxRot, 0f, 90f, isCatModel ? 22f : 90f))
                 {
                     cfgModelHeadMaxRot[activeMk] = headMaxRot;
+                    SaveConfig();
+                }
+                float spineMaxRot = GetModelSpineMaxRot();
+                if (DrawSlider("Spine Rot Max", ref spineMaxRot, 0f, 90f, isCatModel ? 18f : 90f))
+                {
+                    cfgModelSpineMaxRot[activeMk] = spineMaxRot;
                     SaveConfig();
                 }
                 float headPitch = GetModelHeadPitch();
@@ -3500,6 +3543,7 @@ namespace DandadanMatePlugin
                 DrawStartupAudioRow("Momo", "#F472B6", ref cfgStartupAudioMomo, "vo_hero_dm00_*.wav");
                 DrawStartupAudioRow("Okarun", "#818CF8", ref cfgStartupAudioOkarun, "vo_hero_do00_*.wav");
                 DrawStartupAudioRow("Turbo", "#F87171", ref cfgStartupAudioTurbo, "vo_hero_do00_*.wav");
+                DrawStartupAudioRow("Granny", "#FBBF24", ref cfgStartupAudioCat, "*.wav");
 
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Save Paths")) { ApplyAudioSettings(); SaveConfig(); statusMessage = "Saved per-character startup audio"; }
