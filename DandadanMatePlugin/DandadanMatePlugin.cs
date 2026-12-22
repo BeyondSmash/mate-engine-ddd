@@ -2827,7 +2827,7 @@ namespace DandadanMatePlugin
             if (headerBgTex == null)
             {
                 headerBgTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
-                headerBgTex.SetPixel(0, 0, new Color(0.16f, 0.22f, 0.30f, 1.0f));
+                headerBgTex.SetPixel(0, 0, new Color(0.06f, 0.09f, 0.14f, 1.0f));
                 headerBgTex.Apply();
             }
 
@@ -2917,11 +2917,12 @@ namespace DandadanMatePlugin
 
         private void DrawWindow(int id)
         {
-            // Thick 36px grabbable title bar
-            GUI.Label(new Rect(12, 8, windowRect.width - 60, 24), "<size=14><color=#38BDF8><b>DANDADAN</b></color> <color=#E2E8F0><b>Mate Controls</b></color> <color=#94A3B8>(Ctrl+Alt+M)</color></size>");
+            // Draw deep dark header bar ON TOP of Unity's gray window chrome for crisp WCAG AAA contrast
+            GUI.DrawTexture(new Rect(2, 2, windowRect.width - 4, 34), headerBgTex);
+            GUI.Label(new Rect(12, 8, windowRect.width - 60, 24), "<size=14><color=#7DD3FC><b>DANDADAN</b></color> <color=#FFFFFF><b>Mate Controls</b></color> <color=#CBD5E1>(Ctrl+Alt+M)</color></size>");
             Color prevClose = GUI.backgroundColor;
-            GUI.backgroundColor = new Color(0.85f, 0.30f, 0.35f, 1f);
-            if (GUI.Button(new Rect(windowRect.width - 32, 6, 24, 24), new GUIContent("X"), GUI.skin.button)) showWindow = false;
+            GUI.backgroundColor = new Color(0.85f, 0.25f, 0.30f, 1f);
+            if (GUI.Button(new Rect(windowRect.width - 32, 7, 24, 24), new GUIContent("X"), GUI.skin.button)) showWindow = false;
             GUI.backgroundColor = prevClose;
 
             GUILayout.Space(22);
@@ -2941,7 +2942,7 @@ namespace DandadanMatePlugin
                 visualsScroll = GUILayout.BeginScrollView(visualsScroll, GUILayout.Height(555));
 
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("DISPLAY & QUICK ACTIONS", "#5EEAD4");
+                DrawSectionHeader("DISPLAY & QUICK ACTIONS", "#67E8F9");
                 bool newShadows = GUILayout.Toggle(cfgDisableShadows, " Disable Cast & Floor Shadows (keeps Ultra AA)");
                 if (newShadows != cfgDisableShadows) { cfgDisableShadows = newShadows; ApplyShadowSettings(); SaveConfig(); }
 
@@ -2962,7 +2963,7 @@ namespace DandadanMatePlugin
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("SITTING & TASKBAR ALIGNMENT", "#38BDF8");
+                DrawSectionHeader("SITTING & TASKBAR ALIGNMENT", "#7DD3FC");
                 var sitSlider = GetSitYOffsetSlider();
                 if (sitSlider != null)
                 {
@@ -3006,7 +3007,7 @@ namespace DandadanMatePlugin
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("COLOR CORRECTION", "#FBBF24");
+                DrawSectionHeader("COLOR CORRECTION", "#FCD34D");
                 bool newCC = GUILayout.Toggle(cfgEnableColorGrading, " Enable Color Grading");
                 if (newCC != cfgEnableColorGrading) { cfgEnableColorGrading = newCC; ApplyColorCorrection(); SaveConfig(); }
 
@@ -3034,7 +3035,7 @@ namespace DandadanMatePlugin
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("RIM LIGHT (MTOON)", "#C084FC");
+                DrawSectionHeader("RIM LIGHT (MTOON)", "#D8B4FE");
                 bool newRim = GUILayout.Toggle(cfgEnableRimLight, " Enable Rim Light");
                 if (newRim != cfgEnableRimLight) { cfgEnableRimLight = newRim; ApplyRimLight(); SaveConfig(); }
 
@@ -3061,7 +3062,7 @@ namespace DandadanMatePlugin
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("ANTI-CHEAT & GAME GUARD", "#FB7185");
+                DrawSectionHeader("ANTI-CHEAT & GAME GUARD", "#FDA4AF");
                 bool newAC = GUILayout.Toggle(cfgAntiCheatGuard, " Anti-Cheat Guard (auto-disable Window Sitting)");
                 if (newAC != cfgAntiCheatGuard) { cfgAntiCheatGuard = newAC; SaveConfig(); }
                 bool newAH = GUILayout.Toggle(cfgAutoHideDuringGames, " Also Auto-Hide During Games");
@@ -3422,7 +3423,7 @@ namespace DandadanMatePlugin
             }
 
             GUILayout.FlexibleSpace();
-            GUILayout.Label($"<color=#94A3B8>{statusMessage}</color>");
+            GUILayout.Label($"<color=#F1F5F9>{statusMessage}</color>");
             GUI.DragWindow(new Rect(0, 0, 10000, 38));
         }
 
