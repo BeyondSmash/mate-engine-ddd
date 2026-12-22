@@ -2990,6 +2990,24 @@ namespace DandadanMatePlugin
                 postAvatarSwapReapplyTimer2 -= Time.deltaTime;
                 if (postAvatarSwapReapplyTimer2 <= 0f) delayedSwapFire = true;
             }
+            // Pin AvatarWindowHandler.seatLocalAtSnap to each character's exact rest Hips height while sitting
+            // (prevents MateEngineX's CalibrateSeatAnchorToDesktopY from drifting between 0.84..0.89 on drag/model swap!)
+            if (!string.IsNullOrEmpty(activeSitClipKey))
+            {
+                float canonicalSeatY = 0.876f; // Momo_00 / 01 / 02 exact Hips rest Y
+                if (curModelKeyNow.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0) canonicalSeatY = 0.24f;
+                else if (curModelKeyNow.IndexOf("Okarun_Turbo", StringComparison.OrdinalIgnoreCase) >= 0) canonicalSeatY = 1.030f;
+                else if (curModelKeyNow.IndexOf("Okarun", StringComparison.OrdinalIgnoreCase) >= 0) canonicalSeatY = 0.795f;
+                foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
+                {
+                    if (wh != null && GetField(wh, "wasSitting") is bool wsLock && wsLock)
+                    {
+                        SetField(wh, "seatLocalAtSnap", new Vector3(-0.08f, canonicalSeatY, -0.13f));
+                        SetField(wh, "seatCalibrated", true);
+                        SetField(wh, "_postSettleRecalib", false);
+                    }
+                }
+            }
             bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
                                      !string.Equals(curModelKeyNow, lastActiveModelKey, StringComparison.OrdinalIgnoreCase);
