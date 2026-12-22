@@ -337,7 +337,7 @@ def main():
         new_tri_mats = np.zeros(len(new_tris), dtype=np.int32)
         part_of_vert = np.concatenate([part_of_vert, np.array(cap_parts, dtype=object)])
 
-    # Re-ground bottom at Y=0
+    # Re-ground bottom at Y=0 and normalize final height to 1.35m (matches MateEngineX VRM camera/taskbar framing!)
     min_y_final = float(new_verts[:, 1].min())
     new_verts[:, 1] -= min_y_final
     l_sh[1] -= min_y_final; l_tip[1] -= min_y_final
@@ -345,13 +345,24 @@ def main():
     l_hip[1] -= min_y_final; l_foot[1] -= min_y_final
     r_hip[1] -= min_y_final; r_foot[1] -= min_y_final
 
+    FINAL_VRM_HEIGHT = 1.35
+    cur_h = max(1e-4, float(new_verts[:, 1].max() - new_verts[:, 1].min()))
+    k_final = FINAL_VRM_HEIGHT / cur_h
+    new_verts *= k_final
+    l_sh *= k_final; l_tip *= k_final
+    r_sh *= k_final; r_tip *= k_final
+    l_hip *= k_final; l_foot *= k_final
+    r_hip *= k_final; r_foot *= k_final
+    h = FINAL_VRM_HEIGHT
+
     # Build anatomically accurate VRM 0.x humanoid skeleton (Unity coords: -X=Left, +X=Right, +Y=Up, +Z=Front)
     hip_y = float(0.5 * (l_hip[1] + r_hip[1]))
     hip_z = float(0.5 * (l_hip[2] + r_hip[2]))
     sh_y = float(0.5 * (l_sh[1] + r_sh[1]))
     sh_z = float(0.5 * (l_sh[2] + r_sh[2]))
-    neck_y = sh_y + 0.055
-    head_y = neck_y + 0.065
+    neck_y = sh_y + 0.055 * k_final
+    head_y = neck_y + 0.065 * k_final
+    spine_y = hip_y + 0.065 * k_final
 
     l_elbow = l_sh + (l_tip - l_sh) * 0.48
     l_hand = l_sh + (l_tip - l_sh) * 0.82
@@ -363,7 +374,7 @@ def main():
 
     bones = [
         {"index": 0,  "pid": 1,  "name": "Character1_Hips",         "parent_pid": 0,  "parent_name": None,                     "world_pos": [0.0,            hip_y,          hip_z]},
-        {"index": 1,  "pid": 2,  "name": "Character1_Spine",        "parent_pid": 1,  "parent_name": "Character1_Hips",        "world_pos": [0.0,            hip_y + 0.065,  0.5 * (hip_z + sh_z)]},
+        {"index": 1,  "pid": 2,  "name": "Character1_Spine",        "parent_pid": 1,  "parent_name": "Character1_Hips",        "world_pos": [0.0,            spine_y,        0.5 * (hip_z + sh_z)]},
         {"index": 2,  "pid": 3,  "name": "Character1_Spine1",       "parent_pid": 2,  "parent_name": "Character1_Spine",       "world_pos": [0.0,            sh_y,           sh_z]},
         {"index": 3,  "pid": 4,  "name": "Character1_Neck",         "parent_pid": 3,  "parent_name": "Character1_Spine1",      "world_pos": [0.0,            neck_y,         sh_z]},
         {"index": 4,  "pid": 5,  "name": "Character1_Head",         "parent_pid": 4,  "parent_name": "Character1_Neck",        "world_pos": [0.0,            head_y,         sh_z]},
