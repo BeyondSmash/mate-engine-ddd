@@ -2922,21 +2922,27 @@ namespace DandadanMatePlugin
             if (sp.z <= 0f) return;
 
             int fSize = Mathf.Clamp(Mathf.RoundToInt(cfgBubbleFontSize), 10, 36);
-            float charW = fSize * 0.54f;
-            float bw = Mathf.Clamp(activeSpeechText.Length * charW + 34f, 160f, 390f);
-            int lines = Mathf.Max(1, Mathf.CeilToInt((activeSpeechText.Length * charW) / Mathf.Max(100f, bw - 28f)));
-            float bh = Mathf.Max(fSize + 24f, lines * (fSize + 5f) + 20f);
-            float glowPad = 14f;
-            float bx = Mathf.Clamp(sp.x - bw * 0.5f, glowPad + 4f, Mathf.Max(glowPad + 4f, Screen.width - bw - glowPad - 4f));
-            // Positive BubbleYOffset moves UP, negative moves DOWN (toward model)
-            float by = Mathf.Clamp((Screen.height - sp.y) - bh - cfgBubbleYOffset, glowPad + 4f, Mathf.Max(glowPad + 4f, Screen.height - bh - glowPad - 4f));
+            float charW = fSize * 0.56f;
+            float padX = 22f;
+            float padY = 11f;
+            float innerW = Mathf.Clamp(activeSpeechText.Length * charW + 8f, 110f, 340f);
+            float bw = innerW + padX * 2f;
+            int lines = Mathf.Max(1, Mathf.CeilToInt((activeSpeechText.Length * charW) / Mathf.Max(80f, innerW)));
+            float bh = Mathf.Max(fSize + padY * 2f + 4f, lines * (fSize + 5f) + padY * 2f);
 
-            Rect glowRect = new Rect(bx - glowPad, by - glowPad, bw + glowPad * 2f, bh + glowPad * 2f);
+            // Match texture's 16px glow margin (out of 256x96 -> 224x64 interior) exactly so interior aligns 1:1 with (bx, by, bw, bh)
+            float glowPadX = bw * (16f / 224f);
+            float glowPadY = bh * (16f / 64f);
+            float bx = Mathf.Clamp(sp.x - bw * 0.5f, glowPadX + 4f, Mathf.Max(glowPadX + 4f, Screen.width - bw - glowPadX - 4f));
+            // Positive BubbleYOffset moves UP, negative moves DOWN (toward model)
+            float by = Mathf.Clamp((Screen.height - sp.y) - bh - cfgBubbleYOffset, glowPadY + 4f, Mathf.Max(glowPadY + 4f, Screen.height - bh - glowPadY - 4f));
+
+            Rect glowRect = new Rect(bx - glowPadX, by - glowPadY, bw + glowPadX * 2f, bh + glowPadY * 2f);
             GUI.DrawTexture(glowRect, GetOrCreateSpeechBubbleTex());
 
             string coreTxt = cfgBubbleBold ? $"<b>{activeSpeechText}</b>" : activeSpeechText;
             string sizedTxt = $"<size={fSize}>{coreTxt}</size>";
-            Rect textRect = new Rect(bx + 12f, by + 8f, bw - 24f, bh - 16f);
+            Rect textRect = new Rect(bx + padX, by + padY, bw - padX * 2f, bh - padY * 2f);
 
             // Soft multi-tap text shadow with Falloff + Intensity via Rich Text (zero stripped GUIStyle setters!)
             float sInt = Mathf.Clamp01(cfgBubbleShadowIntensity);
