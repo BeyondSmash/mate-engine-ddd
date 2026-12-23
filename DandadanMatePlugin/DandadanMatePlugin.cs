@@ -323,6 +323,8 @@ namespace DandadanMatePlugin
         private Dictionary<string, float> cfgModelBodyPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private bool cfgDisableCursorHeadTracking = false;
         private float savedHeadBlendBeforeDisable = 0.7f;
+        private bool cfgDisableCursorSpineTracking = false;
+        private float savedSpineBlendBeforeDisable = 0.5f;
         private bool cfgClipBehindTaskbar = true;
         private HashSet<string> cfgExcludedAnims = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private HashSet<string> cfgExcludedAnimsMale = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -590,6 +592,8 @@ namespace DandadanMatePlugin
                         case "RimB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimB); break;
                         case "DisableCursorHeadTracking": bool.TryParse(v, out cfgDisableCursorHeadTracking); break;
                         case "SavedHeadBlend": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out savedHeadBlendBeforeDisable); break;
+                        case "DisableCursorSpineTracking": bool.TryParse(v, out cfgDisableCursorSpineTracking); break;
+                        case "SavedSpineBlend": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out savedSpineBlendBeforeDisable); break;
                         case "EnableBakedAO": bool.TryParse(v, out cfgEnableBakedAO); break;
                         case "BakedAOStrength": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBakedAOStrength); break;
                         case "EnableDynamicAO": bool.TryParse(v, out cfgEnableDynamicAO); break;
@@ -835,6 +839,8 @@ namespace DandadanMatePlugin
                     $"RimB={cfgRimB.ToString(CultureInfo.InvariantCulture)}",
                     $"DisableCursorHeadTracking={cfgDisableCursorHeadTracking}",
                     $"SavedHeadBlend={savedHeadBlendBeforeDisable.ToString(CultureInfo.InvariantCulture)}",
+                    $"DisableCursorSpineTracking={cfgDisableCursorSpineTracking}",
+                    $"SavedSpineBlend={savedSpineBlendBeforeDisable.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableBakedAO={cfgEnableBakedAO}",
                     $"BakedAOStrength={cfgBakedAOStrength.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableDynamicAO={cfgEnableDynamicAO}",
@@ -2654,16 +2660,32 @@ namespace DandadanMatePlugin
                 var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
                 if (sliders == null) return;
                 var sl = GetField(sliders, "headBlendSlider") as UnityEngine.UI.Slider;
-                if (sl == null) return;
-                if (cfgDisableCursorHeadTracking)
+                if (sl != null)
                 {
-                    if (sl.value > 0.01f) savedHeadBlendBeforeDisable = sl.value;
-                    if (sl.value != 0f) sl.value = 0f;
+                    if (cfgDisableCursorHeadTracking)
+                    {
+                        if (sl.value > 0.01f) savedHeadBlendBeforeDisable = sl.value;
+                        if (sl.value != 0f) sl.value = 0f;
+                    }
+                    else
+                    {
+                        float restore = savedHeadBlendBeforeDisable > 0.01f ? savedHeadBlendBeforeDisable : 0.7f;
+                        if (sl.value < 0.01f) sl.value = restore;
+                    }
                 }
-                else
+                var slSpine = GetField(sliders, "spineBlendSlider") as UnityEngine.UI.Slider;
+                if (slSpine != null)
                 {
-                    float restore = savedHeadBlendBeforeDisable > 0.01f ? savedHeadBlendBeforeDisable : 0.7f;
-                    if (sl.value < 0.01f) sl.value = restore;
+                    if (cfgDisableCursorSpineTracking)
+                    {
+                        if (slSpine.value > 0.01f) savedSpineBlendBeforeDisable = slSpine.value;
+                        if (slSpine.value != 0f) slSpine.value = 0f;
+                    }
+                    else
+                    {
+                        float restoreS = savedSpineBlendBeforeDisable > 0.01f ? savedSpineBlendBeforeDisable : 0.5f;
+                        if (slSpine.value < 0.01f) slSpine.value = restoreS;
+                    }
                 }
             }
             catch (Exception ex) { DandadanBootstrap.Log($"ApplyCursorHeadTracking error: {ex.Message}"); }
@@ -5237,6 +5259,13 @@ namespace DandadanMatePlugin
                 if (newNoHeadTrack != cfgDisableCursorHeadTracking)
                 {
                     cfgDisableCursorHeadTracking = newNoHeadTrack;
+                    ApplyCursorHeadTracking();
+                    SaveConfig();
+                }
+                bool newNoSpineTrack = GUILayout.Toggle(cfgDisableCursorSpineTracking, " Disable Cursor -> Torso Tracking (global)");
+                if (newNoSpineTrack != cfgDisableCursorSpineTracking)
+                {
+                    cfgDisableCursorSpineTracking = newNoSpineTrack;
                     ApplyCursorHeadTracking();
                     SaveConfig();
                 }
