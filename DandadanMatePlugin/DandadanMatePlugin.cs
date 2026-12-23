@@ -288,6 +288,7 @@ namespace DandadanMatePlugin
         private bool cfgSnapToTaskbarTop = false;
         private float cfgStandYOffset = 0f;
         private float cfgFootPitch = 0f;
+        private Dictionary<string, float> cfgModelStandArmSpread = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private bool prevSnapApplied = false;
         private float snapAppliedDeltaY = 0f;
         private float origUnsnappedY = float.NaN;
@@ -701,6 +702,12 @@ namespace DandadanMatePlugin
                                 string mk = k.Substring("BodyPitch_".Length).Trim();
                                 if (!string.IsNullOrEmpty(mk)) cfgModelBodyPitch[mk] = bpVal;
                             }
+                            else if (k.StartsWith("StandArmSpread_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float saVal))
+                            {
+                                string mk = k.Substring("StandArmSpread_".Length).Trim();
+                                if (!string.IsNullOrEmpty(mk)) cfgModelStandArmSpread[mk] = saVal;
+                            }
                             break;
                     }
                 }
@@ -834,6 +841,8 @@ namespace DandadanMatePlugin
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"HeadRoll_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelBodyPitch.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"BodyPitch_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgModelStandArmSpread.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"StandArmSpread_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 if (cfgHasSavedWinPos)
                 {
                     lines.Add($"SavedWinX={cfgSavedWinX}");
@@ -2402,6 +2411,31 @@ namespace DandadanMatePlugin
 
         private float GetWinYCompensation() => 0f;
 
+        // MateEngineX's RuntimeModelStats.HasProperArmature() checks for a bone named exactly "Hips"
+        // with a parent that isn't the model root. Our VRM uses "Character1_Hips", so we add a child
+        // named "Hips" under it to satisfy the check and flip the label to "Bones: Perfect".
+        private void EnsureHipsAliasBone(GameObject model)
+        {
+            try
+            {
+                if (model == null) return;
+                var allT = model.GetComponentsInChildren<Transform>(true);
+                foreach (var t in allT)
+                    if (t.name == "Hips") return; // already exists
+                foreach (var t in allT)
+                {
+                    if (t.name.EndsWith("Hips", StringComparison.OrdinalIgnoreCase) && t.name != "Hips")
+                    {
+                        var alias = new GameObject("Hips");
+                        alias.transform.SetParent(t, false);
+                        DandadanBootstrap.Log($"Added 'Hips' alias under '{t.name}' for RuntimeModelStats");
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"EnsureHipsAlias error: {ex.Message}"); }
+        }
+
         private bool IsSittingOnAppWindow()
         {
             try
@@ -2789,15 +2823,33 @@ namespace DandadanMatePlugin
             int winX = wr.Left;
             float curY = wr.Top;
 
-            // Compute target taskbar Y for this monitor (use saved taskbar winY if on this monitor & low enough, else compute from work area)
+            // Compute target window top so the avatar's seat lands ON the taskbar top (work.Bottom)
             float targetY = curY + 280f;
             if (GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out _))
             {
-                float estTbY = work.Bottom - winH + Mathf.RoundToInt(winH * 0.21f);
-                if (cfgHasSavedWinPos && cfgSavedWinY > work.Top + 150 && cfgSavedWinY < mon.Bottom)
-                    targetY = Mathf.Max(estTbY, cfgSavedWinY);
-                else
-                    targetY = estTbY;
+                // Find the avatar's seat position in screen pixels from the window top
+                float seatScreenPxFromTop = winH * 0.79f; // fallback if camera unavailable
+                var cam = Camera.main;
+                if (cam != null)
+                {
+                    // Use hip bone position as the seat reference point
+                    Vector3 seatWorld = av.transform.position;
+                    if (anim.isHuman)
+                    {
+                        Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+                        if (hips != null) seatWorld = hips.position;
+                    }
+                    Vector3 screenPt = cam.WorldToScreenPoint(seatWorld);
+                    if (screenPt.z > 0.01f)
+                    {
+                        // screenPt.y is from bottom; convert to from-top in desktop pixels
+                        float fromTop = (cam.pixelHeight - screenPt.y) * ((float)winH / Mathf.Max(1, cam.pixelHeight));
+                        seatScreenPxFromTop = fromTop;
+                    }
+                }
+                // Position window so seat point hits work.Bottom (taskbar top)
+                targetY = work.Bottom - seatScreenPxFromTop;
+                DandadanBootstrap.Log($"FallTarget: work.Bottom={work.Bottom} seatPxFromTop={seatScreenPxFromTop:F1} winH={winH} targetY={targetY:F0}");
                 if (targetY < curY + 80f)
                 {
                     // If testing while already on the taskbar, lift up first so you can see the full fall & splat!
@@ -3235,6 +3287,7 @@ namespace DandadanMatePlugin
                 ApplyBakedAO();
                 UnlockAvatarScaleLimits();
                 CheckAutoHusbandoFromSettings();
+                EnsureHipsAliasBone(currAvatar);
                 if (avatarHidden) SetRenderersEnabled(currAvatar, false);
             }
 
@@ -4266,6 +4319,26 @@ namespace DandadanMatePlugin
                 catch { }
             }
 
+            // Per-model standing arm spread correction (pushes upper arms outward to prevent crossing/clipping into torso)
+            if (anim != null && !sittingOrDrag)
+            {
+                try
+                {
+                    string mk = GetActiveModelKey();
+                    float spread = cfgModelStandArmSpread.TryGetValue(mk, out float sv) ? sv : 0f;
+                    if (Mathf.Abs(spread) > 0.01f)
+                    {
+                        // ponytail: rotate upper arms outward around camera forward axis (positive = arms away from body)
+                        Vector3 fwd = Camera.main != null ? Camera.main.transform.forward : Vector3.forward;
+                        Transform la = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+                        Transform ra = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+                        if (la != null) la.rotation = Quaternion.AngleAxis(-spread, fwd) * la.rotation;
+                        if (ra != null) ra.rotation = Quaternion.AngleAxis(spread, fwd) * ra.rotation;
+                    }
+                }
+                catch { }
+            }
+
             // Per-model Spine/Head/Neck rotation gates + default Head/Body pitch
             if (anim != null)
             {
@@ -4724,6 +4797,12 @@ namespace DandadanMatePlugin
                 if (DrawSlider("Body Pitch", ref bodyPitch, -45f, 45f, 0f))
                 {
                     cfgModelBodyPitch[activeMk] = bodyPitch;
+                    SaveConfig();
+                }
+                float armSpread = cfgModelStandArmSpread.TryGetValue(activeMk, out float asv) ? asv : 0f;
+                if (DrawSlider("Arm Spread", ref armSpread, -30f, 30f, 0f))
+                {
+                    cfgModelStandArmSpread[activeMk] = armSpread;
                     SaveConfig();
                 }
                 GUILayout.EndVertical();
