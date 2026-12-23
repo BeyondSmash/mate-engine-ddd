@@ -3022,14 +3022,22 @@ namespace DandadanMatePlugin
                         }
                         if (!string.IsNullOrEmpty(cfgSavedSitClipName))
                             ApplySitYOffsetDirect(GetSavedSitYOffset(cfgSavedSitClipName));
+                    }
+                    catch (Exception sex) { DandadanBootstrap.Log($"RestoreSit error: {sex.Message}"); }
+                }
 
-                        // Align restored sitting avatar's hips directly onto the taskbar top (work.Bottom) so she never floats
-                        if (tag == "pass2" && anim != null && anim.isHuman && Camera.main != null)
+                // Align restored sitting avatar's hips directly onto the taskbar top (work.Bottom) on pass2 so she never floats
+                if (cfgSavedWasSitting && tag == "pass2")
+                {
+                    try
+                    {
+                        var animSit = GetCurrentAvatarAnimator();
+                        if (animSit != null && animSit.isHuman && Camera.main != null)
                         {
                             IntPtr hwndSit = GetUnityHwnd();
                             if (hwndSit != IntPtr.Zero && GetWindowRect(hwndSit, out RECT wrSit) && GetCurrentMonitorInfoEx(out _, out RECT wkSit, out _))
                             {
-                                Transform hipsT = anim.GetBoneTransform(HumanBodyBones.Hips);
+                                Transform hipsT = animSit.GetBoneTransform(HumanBodyBones.Hips);
                                 if (hipsT != null)
                                 {
                                     int ww = wrSit.Right - wrSit.Left;
@@ -3048,7 +3056,7 @@ namespace DandadanMatePlugin
                             }
                         }
                     }
-                    catch (Exception sex) { DandadanBootstrap.Log($"RestoreSit error: {sex.Message}"); }
+                    catch (Exception sex) { DandadanBootstrap.Log($"RestoreSitSnap error: {sex.Message}"); }
                 }
 
                 // Re-apply visual settings after MateEngineX finishes spawning/initializing the avatar
