@@ -259,6 +259,9 @@ namespace DandadanMatePlugin
         private float snapAppliedDeltaY = 0f;
         private float origUnsnappedY = float.NaN;
         private float origCamPosY = float.NaN;
+        private float origCamFov = float.NaN;
+        private int origScreenHeight = 0;
+        private bool expandedWindowHeight = false;
         private bool loggedSnapDiag = false;
         private float origStartupVol = -1f;
         private float origStartupPitchMin = -1f;
@@ -3092,11 +3095,48 @@ namespace DandadanMatePlugin
             if (mainCam == null || currAvatar == null) return;
             if (float.IsNaN(origCamPosY))
                 origCamPosY = mainCam.transform.position.y;
+            if (float.IsNaN(origCamFov))
+            {
+                origCamFov = mainCam.fieldOfView;
+                origScreenHeight = Screen.height;
+            }
+
+            // Expand MateEngineX's transparent Unity window from 1024px up to full monitor height (e.g. 1440px)
+            // and scale Camera.main.fieldOfView proportionally so avatar pixel size stays 100% identical while
+            // eliminating top & bottom clipping at large scales!
+            if (!expandedWindowHeight && sessionRestored && origScreenHeight > 200)
+            {
+                expandedWindowHeight = true;
+                IntPtr hwnd = GetUnityHwnd();
+                if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr) && GetCurrentMonitorInfoEx(out RECT monR, out _, out _))
+                {
+                    int monH = monR.Bottom - monR.Top;
+                    int monW = monR.Right - monR.Left;
+                    int oldW = wr.Right - wr.Left;
+                    int oldH = wr.Bottom - wr.Top;
+                    int targetH = Mathf.Clamp(monH, oldH, 2160);
+                    int targetW = Mathf.Clamp(Mathf.Max(oldW, targetH), 1024, monW);
+                    if (targetH > oldH + 16)
+                    {
+                        int newX = wr.Left - (targetW - oldW) / 2;
+                        int newY = wr.Top - (targetH - oldH) / 2;
+                        MoveWindow(hwnd, newX, newY, targetW, targetH, true);
+                        DandadanBootstrap.Log($"Expanded transparent canvas via MoveWindow: {oldW}x{oldH} -> {targetW}x{targetH} (origFov={origCamFov:F2})");
+                    }
+                }
+            }
+            if (origScreenHeight > 200 && Screen.height > origScreenHeight + 8)
+            {
+                float ratio = (float)Screen.height / origScreenHeight;
+                float newFov = 2f * Mathf.Atan(Mathf.Tan(origCamFov * 0.5f * 0.0174532925f) * ratio) * 57.2957795f;
+                if (Mathf.Abs(mainCam.fieldOfView - newFov) > 0.05f)
+                    mainCam.fieldOfView = newFov;
+            }
+
             var wh = FindFirstObjectByType<AvatarWindowHandler>();
             bool whActive = wh != null && GetField(wh, "wasSitting") is bool ws && ws;
             float curSc = currAvatar.transform.localScale.y;
-            // While sitting, shift Camera.main upward with scale (up to +0.65) so her head/limbs never clip the top,
-            // while keeping standing at 0f (use MateEngineX's Big window size for full-height large standing scales).
+            // While sitting, shift Camera.main upward with scale (up to +0.65) so her head/limbs never clip the top.
             float headroomDeltaY = whActive
                 ? Mathf.Clamp((curSc - 0.85f) * 0.65f, 0f, 0.65f)
                 : 0f;
