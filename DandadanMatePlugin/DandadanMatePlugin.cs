@@ -253,6 +253,7 @@ namespace DandadanMatePlugin
             public bool kwOutlineFixed;
         }
         private readonly Dictionary<Material, SavedGhostMatState> savedGhostMats = new Dictionary<Material, SavedGhostMatState>();
+        private float cfgCoatLapLift = 0.85f;
         private float cfgMinAvatarScale = 0.08f;
         private float cfgMaxAvatarScale = 3.0f;
         private int cfgOpacityMode = 0; // 0=Flattened 2D (DWM), 1=3D Depth-Sorted, 2=3D Soft Blend
@@ -594,6 +595,7 @@ namespace DandadanMatePlugin
                         case "ModelOpacity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelOpacity); break;
                         case "HoverGhostOutline": bool.TryParse(v, out cfgHoverGhostOutline); break;
                         case "ClickPassthrough": bool.TryParse(v, out cfgClickPassthrough); break;
+                        case "CoatLapLift": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCoatLapLift); break;
                         case "MinAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMinAvatarScale); break;
                         case "MaxAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMaxAvatarScale); break;
                         case "OpacityMode": int.TryParse(v, out cfgOpacityMode); break;
@@ -820,6 +822,7 @@ namespace DandadanMatePlugin
                     $"ModelOpacity={cfgModelOpacity.ToString(CultureInfo.InvariantCulture)}",
                     $"HoverGhostOutline={cfgHoverGhostOutline}",
                     $"ClickPassthrough={cfgClickPassthrough}",
+                    $"CoatLapLift={cfgCoatLapLift.ToString(CultureInfo.InvariantCulture)}",
                     $"MinAvatarScale={cfgMinAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"MaxAvatarScale={cfgMaxAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"OpacityMode={cfgOpacityMode}",
@@ -3895,7 +3898,7 @@ namespace DandadanMatePlugin
             for (int i = 0; i < coatChains.Count; i++)
             {
                 var c = coatChains[i];
-                float amt = (c.isLeft ? smoothCoatPitchL : smoothCoatPitchR) * c.scale;
+                float amt = (c.isLeft ? smoothCoatPitchL : smoothCoatPitchR) * c.scale * Mathf.Clamp(cfgCoatLapLift, 0f, 1.5f);
                 // Smooth 3-joint curve: gentle waist tilt (25%) -> upper-thigh lift (44%) -> lap hem clearance (48%)
                 if (c.j1 != null) c.j1.localRotation = Quaternion.Euler(-(amt * 0.25f), 0f, 0f);
                 if (c.j2 != null) c.j2.localRotation = Quaternion.Euler(-(amt * 0.44f), 0f, 0f);
@@ -5181,6 +5184,11 @@ namespace DandadanMatePlugin
                 {
                     cfgModelBodyPitch[activeMk] = bodyPitch;
                     SaveConfig();
+                }
+                if (coatChains.Count > 0)
+                {
+                    if (DrawSlider("Coat Lap Lift", ref cfgCoatLapLift, 0f, 1.5f, 0.85f))
+                        SaveConfig();
                 }
                 float armSpread = cfgModelStandArmSpread.TryGetValue(activeMk, out float asv) ? asv : 0f;
                 if (DrawSlider("Arm Spread", ref armSpread, -30f, 30f, 0f))
