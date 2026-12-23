@@ -1992,18 +1992,7 @@ namespace DandadanMatePlugin
             return b;
         }
 
-        private float GetScaleBaseSitComp(string sitClipKey)
-        {
-            var av = GetCurrentAvatarObject();
-            if (av == null || string.IsNullOrEmpty(sitClipKey)) return 0f;
-            float curSc = av.transform.localScale.y;
-            float refSc = 0.80f; // baseline calibration scale
-            string up = sitClipKey.ToUpperInvariant();
-            // In MateEngineX, NEGATIVE windowSitYOffset moves the avatar UP (smaller winY) and POSITIVE moves DOWN.
-            // Subtracting (curSc - refSc) * factor lifts her hips as she grows so she scales UPWARD from the taskbar base!
-            float factor = (up.Contains("LAY") || up.Contains("SIT_06")) ? 0.45f : 0.22f;
-            return -(curSc - refSc) * factor;
-        }
+        private float GetScaleBaseSitComp(string sitClipKey) => 0f;
 
         private float GetSavedSitYOffset(string sitClipKey)
         {
