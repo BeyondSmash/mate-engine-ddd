@@ -271,7 +271,11 @@ namespace DandadanMatePlugin
         private Dictionary<string, float> cfgModelHeadMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelSpineMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelHeadPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgModelHeadYaw = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgModelHeadRoll = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelBodyPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private bool cfgDisableCursorHeadTracking = false;
+        private float savedHeadBlendBeforeDisable = 0.7f;
         private bool cfgClipBehindTaskbar = true;
         private HashSet<string> cfgExcludedAnims = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private HashSet<string> cfgExcludedAnimsMale = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -440,6 +444,7 @@ namespace DandadanMatePlugin
             ApplyGlassesShaderFix();
             ApplyOpacity();
             ApplyBakedAO(true);
+            ApplyCursorHeadTracking();
             ApplyAudioSettings();
             UnlockAvatarScaleLimits();
             if (!cfgMuteStartupSound)
@@ -539,6 +544,8 @@ namespace DandadanMatePlugin
                         case "RimR": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimR); break;
                         case "RimG": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimG); break;
                         case "RimB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimB); break;
+                        case "DisableCursorHeadTracking": bool.TryParse(v, out cfgDisableCursorHeadTracking); break;
+                        case "SavedHeadBlend": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out savedHeadBlendBeforeDisable); break;
                         case "EnableBakedAO": bool.TryParse(v, out cfgEnableBakedAO); break;
                         case "BakedAOStrength": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBakedAOStrength); break;
                         case "EnableDynamicAO": bool.TryParse(v, out cfgEnableDynamicAO); break;
@@ -676,6 +683,18 @@ namespace DandadanMatePlugin
                                 string mk = k.Substring("HeadPitch_".Length).Trim();
                                 if (!string.IsNullOrEmpty(mk)) cfgModelHeadPitch[mk] = hpVal;
                             }
+                            else if (k.StartsWith("HeadYaw_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float hyVal))
+                            {
+                                string mk = k.Substring("HeadYaw_".Length).Trim();
+                                if (!string.IsNullOrEmpty(mk)) cfgModelHeadYaw[mk] = hyVal;
+                            }
+                            else if (k.StartsWith("HeadRoll_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float hrVal))
+                            {
+                                string mk = k.Substring("HeadRoll_".Length).Trim();
+                                if (!string.IsNullOrEmpty(mk)) cfgModelHeadRoll[mk] = hrVal;
+                            }
                             else if (k.StartsWith("BodyPitch_", StringComparison.OrdinalIgnoreCase) &&
                                 float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float bpVal))
                             {
@@ -743,6 +762,8 @@ namespace DandadanMatePlugin
                     $"RimR={cfgRimR.ToString(CultureInfo.InvariantCulture)}",
                     $"RimG={cfgRimG.ToString(CultureInfo.InvariantCulture)}",
                     $"RimB={cfgRimB.ToString(CultureInfo.InvariantCulture)}",
+                    $"DisableCursorHeadTracking={cfgDisableCursorHeadTracking}",
+                    $"SavedHeadBlend={savedHeadBlendBeforeDisable.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableBakedAO={cfgEnableBakedAO}",
                     $"BakedAOStrength={cfgBakedAOStrength.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableDynamicAO={cfgEnableDynamicAO}",
@@ -807,6 +828,10 @@ namespace DandadanMatePlugin
                     lines.Add($"SpineMaxRot_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelHeadPitch.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"HeadPitch_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgModelHeadYaw.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"HeadYaw_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgModelHeadRoll.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"HeadRoll_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgModelBodyPitch.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"BodyPitch_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 if (cfgHasSavedWinPos)
@@ -2487,6 +2512,40 @@ namespace DandadanMatePlugin
             string mk = GetActiveModelKey();
             if (cfgModelHeadPitch.TryGetValue(mk, out float v)) return v;
             return mk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0 ? 12f : 0f;
+        }
+
+        private float GetModelHeadYaw()
+        {
+            string mk = GetActiveModelKey();
+            return cfgModelHeadYaw.TryGetValue(mk, out float v) ? v : 0f;
+        }
+
+        private float GetModelHeadRoll()
+        {
+            string mk = GetActiveModelKey();
+            return cfgModelHeadRoll.TryGetValue(mk, out float v) ? v : 0f;
+        }
+
+        private void ApplyCursorHeadTracking()
+        {
+            try
+            {
+                var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
+                if (sliders == null) return;
+                var sl = GetField(sliders, "headBlendSlider") as UnityEngine.UI.Slider;
+                if (sl == null) return;
+                if (cfgDisableCursorHeadTracking)
+                {
+                    if (sl.value > 0.01f) savedHeadBlendBeforeDisable = sl.value;
+                    if (sl.value != 0f) sl.value = 0f;
+                }
+                else
+                {
+                    float restore = savedHeadBlendBeforeDisable > 0.01f ? savedHeadBlendBeforeDisable : 0.7f;
+                    if (sl.value < 0.01f) sl.value = restore;
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"ApplyCursorHeadTracking error: {ex.Message}"); }
         }
 
         private float GetModelBodyPitch()
@@ -4195,11 +4254,22 @@ namespace DandadanMatePlugin
                             head.localRotation = Quaternion.RotateTowards(Quaternion.identity, head.localRotation, maxHeadDeg);
                     }
                     float headPitch = GetModelHeadPitch();
-                    if (Mathf.Abs(headPitch) > 0.01f)
+                    float headYaw = GetModelHeadYaw();
+                    float headRoll = GetModelHeadRoll();
+                    if (Mathf.Abs(headPitch) > 0.01f || Mathf.Abs(headYaw) > 0.01f || Mathf.Abs(headRoll) > 0.01f)
                     {
                         Transform head = anim.GetBoneTransform(HumanBodyBones.Head);
                         if (head != null)
-                            head.rotation = Quaternion.AngleAxis(headPitch, currAvatar.transform.right) * head.rotation;
+                        {
+                            Quaternion delta = Quaternion.identity;
+                            if (Mathf.Abs(headYaw) > 0.01f)
+                                delta = Quaternion.AngleAxis(headYaw, currAvatar.transform.up) * delta;
+                            if (Mathf.Abs(headPitch) > 0.01f)
+                                delta = Quaternion.AngleAxis(headPitch, currAvatar.transform.right) * delta;
+                            if (Mathf.Abs(headRoll) > 0.01f)
+                                delta = Quaternion.AngleAxis(headRoll, currAvatar.transform.forward) * delta;
+                            head.rotation = delta * head.rotation;
+                        }
                     }
                     float bodyPitch = GetModelBodyPitch();
                     if (Mathf.Abs(bodyPitch) > 0.01f)
@@ -4575,6 +4645,13 @@ namespace DandadanMatePlugin
                 string activeMk = GetActiveModelKey();
                 bool isCatModel = activeMk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0;
                 DrawSectionHeader($"MODEL POSE & LIMITS ({activeMk})", "#6EE7B7");
+                bool newNoHeadTrack = GUILayout.Toggle(cfgDisableCursorHeadTracking, " Disable Cursor -> Head Tracking");
+                if (newNoHeadTrack != cfgDisableCursorHeadTracking)
+                {
+                    cfgDisableCursorHeadTracking = newNoHeadTrack;
+                    ApplyCursorHeadTracking();
+                    SaveConfig();
+                }
                 float headMaxRot = GetModelHeadMaxRot();
                 if (DrawSlider("Head Rot Max", ref headMaxRot, 0f, 90f, isCatModel ? 22f : 90f))
                 {
@@ -4591,6 +4668,18 @@ namespace DandadanMatePlugin
                 if (DrawSlider("Head Pitch", ref headPitch, -45f, 45f, isCatModel ? 12f : 0f))
                 {
                     cfgModelHeadPitch[activeMk] = headPitch;
+                    SaveConfig();
+                }
+                float headYaw = GetModelHeadYaw();
+                if (DrawSlider("Head Yaw", ref headYaw, -60f, 60f, 0f))
+                {
+                    cfgModelHeadYaw[activeMk] = headYaw;
+                    SaveConfig();
+                }
+                float headRoll = GetModelHeadRoll();
+                if (DrawSlider("Head Roll", ref headRoll, -45f, 45f, 0f))
+                {
+                    cfgModelHeadRoll[activeMk] = headRoll;
                     SaveConfig();
                 }
                 float bodyPitch = GetModelBodyPitch();
