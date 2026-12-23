@@ -208,6 +208,8 @@ namespace DandadanMatePlugin
         private float cfgRimG = 1.0f;
         private float cfgRimB = 1.0f;
         private float cfgModelOpacity = 1.0f;
+        private float cfgMinAvatarScale = 0.08f;
+        private float cfgMaxAvatarScale = 3.0f;
         private int cfgOpacityMode = 0; // 0=Flattened 2D (DWM), 1=3D Depth-Sorted, 2=3D Soft Blend
         private Vector2 visualsScroll = Vector2.zero;
         private Vector2 modelsScroll = Vector2.zero;
@@ -536,6 +538,8 @@ namespace DandadanMatePlugin
                         case "AOG": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOG); break;
                         case "AOB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOB); break;
                         case "ModelOpacity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelOpacity); break;
+                        case "MinAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMinAvatarScale); break;
+                        case "MaxAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMaxAvatarScale); break;
                         case "OpacityMode": int.TryParse(v, out cfgOpacityMode); break;
                         case "ShowSpeechBubble": bool.TryParse(v, out cfgShowSpeechBubble); break;
                         case "BubbleYOffset": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBubbleYOffset); break;
@@ -724,6 +728,8 @@ namespace DandadanMatePlugin
                     $"AOG={cfgAOG.ToString(CultureInfo.InvariantCulture)}",
                     $"AOB={cfgAOB.ToString(CultureInfo.InvariantCulture)}",
                     $"ModelOpacity={cfgModelOpacity.ToString(CultureInfo.InvariantCulture)}",
+                    $"MinAvatarScale={cfgMinAvatarScale.ToString(CultureInfo.InvariantCulture)}",
+                    $"MaxAvatarScale={cfgMaxAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"OpacityMode={cfgOpacityMode}",
                     $"ShowSpeechBubble={cfgShowSpeechBubble}",
                     $"BubbleYOffset={cfgBubbleYOffset.ToString(CultureInfo.InvariantCulture)}",
@@ -1308,18 +1314,32 @@ namespace DandadanMatePlugin
         {
             try
             {
+                float lo = Mathf.Clamp(cfgMinAvatarScale, 0.05f, 2.9f);
+                float hi = Mathf.Clamp(cfgMaxAvatarScale, lo + 0.05f, 3.0f);
                 foreach (var sc in FindObjectsByType<AvatarScaleController>(FindObjectsSortMode.None))
                 {
-                    SetField(sc, "minSize", 0.08f);
-                    SetField(sc, "maxSize", 3.0f);
+                    SetField(sc, "minSize", lo);
+                    SetField(sc, "maxSize", hi);
                     var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                    if (sl != null) { sl.minValue = 0.08f; sl.maxValue = 3.0f; }
+                    if (sl != null)
+                    {
+                        sl.minValue = lo;
+                        sl.maxValue = hi;
+                        if (sl.value < lo) sl.value = lo;
+                        else if (sl.value > hi) sl.value = hi;
+                    }
                 }
                 var sliders = FindFirstObjectByType<SettingsHandlerSliders>();
                 if (sliders != null)
                 {
                     var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                    if (sl != null) { sl.minValue = 0.08f; sl.maxValue = 3.0f; }
+                    if (sl != null)
+                    {
+                        sl.minValue = lo;
+                        sl.maxValue = hi;
+                        if (sl.value < lo) sl.value = lo;
+                        else if (sl.value > hi) sl.value = hi;
+                    }
                 }
             }
             catch (Exception ex) { DandadanBootstrap.Log($"UnlockAvatarScaleLimits error: {ex.Message}"); }
@@ -3441,8 +3461,8 @@ namespace DandadanMatePlugin
             float lPitch = Mathf.Atan2(lDir.z, -lDir.y) * 57.2957795f;
             float rPitch = Mathf.Atan2(rDir.z, -rDir.y) * 57.2957795f;
 
-            float targetL = Mathf.Clamp(lPitch - 6f, 0f, 95f);
-            float targetR = Mathf.Clamp(rPitch - 6f, 0f, 95f);
+            float targetL = Mathf.Clamp(lPitch - 2f, 0f, 100f);
+            float targetR = Mathf.Clamp(rPitch - 2f, 0f, 100f);
             float dt = Mathf.Clamp(Time.deltaTime * 18f, 0.05f, 1f);
             smoothCoatPitchL = Mathf.Lerp(smoothCoatPitchL, targetL, dt);
             smoothCoatPitchR = Mathf.Lerp(smoothCoatPitchR, targetR, dt);
@@ -3451,10 +3471,10 @@ namespace DandadanMatePlugin
             {
                 var c = coatChains[i];
                 float amt = (c.isLeft ? smoothCoatPitchL : smoothCoatPitchR) * c.scale;
-                // Smooth 3-joint curve: gentle waist tilt (22%) -> upper-thigh curve (38%) -> lap hem (42%)
-                if (c.j1 != null) c.j1.localRotation = Quaternion.Euler(-(amt * 0.22f), 0f, 0f);
-                if (c.j2 != null) c.j2.localRotation = Quaternion.Euler(-(amt * 0.38f), 0f, 0f);
-                if (c.j3 != null) c.j3.localRotation = Quaternion.Euler(-(amt * 0.42f), 0f, 0f);
+                // Smooth 3-joint curve: gentle waist tilt (25%) -> upper-thigh lift (44%) -> lap hem clearance (48%)
+                if (c.j1 != null) c.j1.localRotation = Quaternion.Euler(-(amt * 0.25f), 0f, 0f);
+                if (c.j2 != null) c.j2.localRotation = Quaternion.Euler(-(amt * 0.44f), 0f, 0f);
+                if (c.j3 != null) c.j3.localRotation = Quaternion.Euler(-(amt * 0.48f), 0f, 0f);
             }
         }
 
@@ -4202,6 +4222,22 @@ namespace DandadanMatePlugin
                 if (DrawSlider("Opacity", ref cfgModelOpacity, 0.05f, 1.0f, 1.0f))
                 {
                     ApplyOpacity();
+                    SaveConfig();
+                }
+                bool scaleLimChg = false;
+                if (DrawSlider("Min Scale", ref cfgMinAvatarScale, 0.05f, 1.5f, 0.08f))
+                {
+                    if (cfgMaxAvatarScale < cfgMinAvatarScale + 0.05f) cfgMaxAvatarScale = cfgMinAvatarScale + 0.05f;
+                    scaleLimChg = true;
+                }
+                if (DrawSlider("Max Scale", ref cfgMaxAvatarScale, 0.3f, 3.0f, 3.0f))
+                {
+                    if (cfgMinAvatarScale > cfgMaxAvatarScale - 0.05f) cfgMinAvatarScale = Mathf.Max(0.05f, cfgMaxAvatarScale - 0.05f);
+                    scaleLimChg = true;
+                }
+                if (scaleLimChg)
+                {
+                    UnlockAvatarScaleLimits();
                     SaveConfig();
                 }
                 GUILayout.EndVertical();
