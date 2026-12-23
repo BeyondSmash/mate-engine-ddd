@@ -1223,7 +1223,13 @@ namespace DandadanMatePlugin
                     SetField(menuAudio, "startupPitchMax", cfgDisableStartupPitchVar ? 1.0f : origStartupPitchMax);
 
                     string activeStartupPath = GetEffectiveStartupAudioPath();
-                    if (!string.IsNullOrEmpty(activeStartupPath) && File.Exists(activeStartupPath))
+                    if (!startupRevealed)
+                    {
+                        // Suppress MateEngineX's early PlayStartupDelayed while the avatar is hidden during startup restore;
+                        // RestoreSessionDelayedCo will play the startup voice + bubble right after the avatar reveals!
+                        SetField(menuAudio, "startupSounds", new List<AudioClip>());
+                    }
+                    else if (!string.IsNullOrEmpty(activeStartupPath) && File.Exists(activeStartupPath))
                     {
                         if (loadedCustomStartupPath != activeStartupPath || loadedCustomStartupClip == null)
                         {
@@ -1305,7 +1311,7 @@ namespace DandadanMatePlugin
                     {
                         loadedCustomStartupClip = clip;
                         loadedCustomStartupPath = path;
-                        if (menuAudio != null)
+                        if (menuAudio != null && startupRevealed)
                             SetField(menuAudio, "startupSounds", new List<AudioClip> { clip });
                         statusMessage = $"Loaded startup audio: {Path.GetFileName(path)}";
                         if (playTestAfter && voiceSource != null)
@@ -3310,15 +3316,38 @@ namespace DandadanMatePlugin
             // Let 2 frames run so LateUpdate (coat drape, pose limits, camera FOV) settles before revealing
             yield return null;
             yield return null;
+            // Final taskbar-top alignment for sitting pose (using fixed seat-contact formula with poseOff)
+            if (cfgSavedWasSitting)
+            {
+                try
+                {
+                    var avSit = GetCurrentAvatarObject();
+                    var animSit = GetCurrentAvatarAnimator();
+                    IntPtr hwndSit = GetUnityHwnd();
+                    if (avSit != null && animSit != null && hwndSit != IntPtr.Zero &&
+                        GetWindowRect(hwndSit, out RECT wrSit) && GetCurrentMonitorInfoEx(out _, out RECT wkSit, out _))
+                    {
+                        int ww = wrSit.Right - wrSit.Left;
+                        int wh2 = wrSit.Bottom - wrSit.Top;
+                        float snapY = ComputeFallTaskbarY(avSit, animSit, wh2, wkSit.Bottom, cfgSavedSitClipName, wrSit.Top);
+                        MoveWindow(hwndSit, wrSit.Left, Mathf.RoundToInt(snapY), ww, wh2, true);
+                        DandadanBootstrap.Log($"StartupSitAlign: work.Bottom={wkSit.Bottom} snapY={snapY:F0}");
+                    }
+                }
+                catch { }
+                yield return null;
+            }
             startupRevealed = true;
             var avReveal = GetCurrentAvatarObject();
             if (avReveal != null && !avatarHidden && !hiddenByFullscreen)
                 SetRenderersEnabled(avReveal, true);
+            // Wait 1 rendered frame so she is 100% visible on-screen before startup sound + speech bubble fire
+            yield return null;
             if (!cfgMuteStartupSound)
             {
                 string spath = GetEffectiveStartupAudioPath();
-                if (!string.IsNullOrEmpty(spath))
-                    ShowVoiceBubbleForPath(spath, loadedCustomStartupClip != null ? loadedCustomStartupClip.length : 3.0f);
+                if (!string.IsNullOrEmpty(spath) && File.Exists(spath))
+                    StartCoroutine(LoadCustomStartupClipCo(spath, FindFirstObjectByType<MenuAudioHandler>(), true));
             }
             string cams = string.Join(", ", FindObjectsByType<Camera>(FindObjectsSortMode.None).Select(c => $"{c.name}(d={c.depth},en={c.enabled})"));
             DandadanBootstrap.Log($"Restored session: win=({cfgSavedWinX},{cfgSavedWinY}) scale={cfgSavedScale:F2} anim={cfgLastAnimName} flatHits={(flatOpacityEffect != null ? flatOpacityEffect.RenderHits : -1)} cams=[{cams}]");
