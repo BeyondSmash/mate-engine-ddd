@@ -3083,14 +3083,21 @@ namespace DandadanMatePlugin
                 IntPtr hwnd = GetUnityHwnd();
                 if (!draggingNow && hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
                 {
-                    if (!cfgHasSavedWinPos || wr.Left != cfgSavedWinX || wr.Top != cfgSavedWinY)
+                    bool belowFloor = false;
+                    if (GetCurrentMonitorInfoEx(out RECT chkMon, out RECT chkWork, out int _))
+                    {
+                        float maxAllowedY = ComputeMaxAllowedWinY(Mathf.Max(1, wr.Bottom - wr.Top), chkWork.Bottom);
+                        if (!float.IsNaN(maxAllowedY) && wr.Top > maxAllowedY + 14f)
+                            belowFloor = true;
+                    }
+                    if (!belowFloor && (!cfgHasSavedWinPos || wr.Left != cfgSavedWinX || wr.Top != cfgSavedWinY))
                     {
                         cfgSavedWinX = wr.Left;
                         cfgSavedWinY = wr.Top;
                         cfgHasSavedWinPos = true;
                         changed = true;
                     }
-                    if (GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out int mIdx))
+                    if (!belowFloor && GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out int mIdx))
                     {
                         int winW = Mathf.Max(1, wr.Right - wr.Left);
                         int winH = Mathf.Max(1, wr.Bottom - wr.Top);
@@ -3139,6 +3146,66 @@ namespace DandadanMatePlugin
         {
             var wh = FindFirstObjectByType<AvatarWindowHandler>();
             return wh != null && GetField(wh, "wasDragging") is bool wd && wd;
+        }
+
+        private float ComputeMaxAllowedWinY(int winH, int workBottom)
+        {
+            var av = GetCurrentAvatarObject();
+            var anim = GetCurrentAvatarAnimator();
+            var cam = Camera.main;
+            if (av == null || anim == null || cam == null) return float.NaN;
+
+            bool isSitting = cfgSavedWasSitting || !string.IsNullOrEmpty(activeSitClipKey);
+            if (isSitting)
+            {
+                string poseName = !string.IsNullOrEmpty(activeSitClipKey) ? activeSitClipKey : cfgSavedSitClipName;
+                return ComputeFallTaskbarY(av, anim, winH, workBottom, poseName, float.NaN);
+            }
+
+            // Standing: keep lowest foot above workBottom
+            Vector3 footWorld = av.transform.position;
+            if (anim.isHuman)
+            {
+                Transform lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                Transform rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+                if (lf != null && rf != null)
+                    footWorld = (lf.position.y <= rf.position.y) ? lf.position : rf.position;
+                else if (lf != null) footWorld = lf.position;
+                else if (rf != null) footWorld = rf.position;
+            }
+            float sc = Mathf.Max(0.2f, av.transform.lossyScale.y);
+            footWorld.y -= 0.04f * sc;
+            Vector3 sp = cam.WorldToScreenPoint(footWorld);
+            if (sp.z <= 0.01f) return float.NaN;
+            float fromTop = (cam.pixelHeight - sp.y) * ((float)winH / Mathf.Max(1, cam.pixelHeight));
+            return workBottom - fromTop;
+        }
+
+        private void ClampWindowAboveTaskbarFloor(string tag, bool updateSaved)
+        {
+            IntPtr hwnd = GetUnityHwnd();
+            if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT wr)) return;
+            if (!GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out int mIdx)) return;
+            int winW = Mathf.Max(1, wr.Right - wr.Left);
+            int winH = Mathf.Max(1, wr.Bottom - wr.Top);
+            float maxWinY = ComputeMaxAllowedWinY(winH, work.Bottom);
+            if (float.IsNaN(maxWinY)) return;
+
+            if (wr.Top > maxWinY + 4f)
+            {
+                int clampedY = Mathf.RoundToInt(maxWinY);
+                MoveWindow(hwnd, wr.Left, clampedY, winW, winH, true);
+                DandadanBootstrap.Log($"StartupFloorClamp[{tag}]: winY {wr.Top} -> {clampedY} (maxWinY={maxWinY:F0}, workBottom={work.Bottom}, sit={cfgSavedWasSitting || !string.IsNullOrEmpty(activeSitClipKey)})");
+                if (updateSaved)
+                {
+                    cfgSavedWinY = clampedY;
+                    int workH = Mathf.Max(1, work.Bottom - work.Top);
+                    cfgSavedAnchorBottom = Mathf.Clamp((work.Bottom - (clampedY + winH)) / (float)workH, -0.5f, 1.0f);
+                    cfgHasSavedWinPos = true;
+                    cfgHasSavedAnchor = true;
+                    SaveConfig();
+                }
+            }
         }
 
         private float ComputeFallTaskbarY(GameObject av, Animator anim, int winH, int workBottom, string poseName, float fallbackY)
@@ -3328,6 +3395,8 @@ namespace DandadanMatePlugin
             // Let 2 frames run so LateUpdate (coat drape, pose limits, camera FOV) settles before revealing
             yield return null;
             yield return null;
+            // Hard floor guardrail: NEVER reveal the avatar with her hips/feet below the taskbar!
+            ClampWindowAboveTaskbarFloor("preReveal", true);
             startupRevealed = true;
             var avReveal = GetCurrentAvatarObject();
             if (avReveal != null && !avatarHidden && !hiddenByFullscreen)
