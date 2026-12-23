@@ -2842,11 +2842,17 @@ namespace DandadanMatePlugin
 
         private void CheckAntiCheatAndGames()
         {
+            // System.Diagnostics.Process.GetProcesses() is stripped in MateEngineX's Unity 6.2 runtime.
+            return;
+        }
+
+        private void CheckAntiCheatAndGames_LegacyUnused()
+        {
             try
             {
                 var extra = cfgExtraGameProcesses.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).Where(s => s.Length > 0);
                 string found = null;
-                foreach (var p in Process.GetProcesses())
+                foreach (var p in System.Array.Empty<Process>())
                 {
                     string name;
                     try { name = p.ProcessName; } catch { continue; }
