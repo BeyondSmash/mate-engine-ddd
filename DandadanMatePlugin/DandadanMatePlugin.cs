@@ -3095,11 +3095,11 @@ namespace DandadanMatePlugin
             var wh = FindFirstObjectByType<AvatarWindowHandler>();
             bool whActive = wh != null && GetField(wh, "wasSitting") is bool ws && ws;
             float curSc = currAvatar.transform.localScale.y;
-            // While sitting, full upward headroom prevents top-of-window cutoff at large scales.
-            // While standing, cap camera upward shift at +0.16 so feet (Y=-0.80) NEVER clip the bottom of the window!
+            // While sitting, shift Camera.main upward with scale so her head/limbs never clip the top of the window.
+            // While standing, keep origCamPosY (0 shift) so her shoes NEVER clip the bottom of the window!
             float headroomDeltaY = whActive
                 ? Mathf.Max(0f, (curSc - 0.85f) * 0.90f)
-                : Mathf.Clamp((curSc - 0.85f) * 0.45f, 0f, 0.16f);
+                : 0f;
             Vector3 cp = mainCam.transform.position;
             float targetCamY = origCamPosY + headroomDeltaY;
             if (Mathf.Abs(cp.y - targetCamY) > 0.0005f)
