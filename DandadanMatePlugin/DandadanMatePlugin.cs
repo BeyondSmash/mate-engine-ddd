@@ -1372,29 +1372,43 @@ namespace DandadanMatePlugin
             {
                 float lo = Mathf.Clamp(cfgMinAvatarScale, 0.05f, 2.9f);
                 float hi = Mathf.Clamp(cfgMaxAvatarScale, lo + 0.05f, 3.0f);
-                foreach (var sc in FindObjectsByType<AvatarScaleController>(FindObjectsSortMode.None))
+                foreach (var sc in FindObjectsByType<AvatarScaleController>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                 {
                     SetField(sc, "minSize", lo);
                     SetField(sc, "maxSize", hi);
                     var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
                     if (sl != null)
                     {
+                        float prev = sl.value;
                         sl.minValue = lo;
                         sl.maxValue = hi;
-                        if (sl.value < lo) sl.value = lo;
-                        else if (sl.value > hi) sl.value = hi;
+                        float clamped = Mathf.Clamp(prev, lo, hi);
+                        if (Mathf.Abs(clamped - prev) > 0.0005f)
+                            sl.value = clamped;
+                        else
+                            sl.SetValueWithoutNotify(clamped);
+                    }
+                    if (GetField(sc, "targetSize") is float ts)
+                    {
+                        float cts = Mathf.Clamp(ts, lo, hi);
+                        if (Mathf.Abs(cts - ts) > 0.0005f)
+                            SetField(sc, "targetSize", cts);
                     }
                 }
-                var sliders = FindFirstObjectByType<SettingsHandlerSliders>();
+                var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
                 if (sliders != null)
                 {
                     var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
                     if (sl != null)
                     {
+                        float prev = sl.value;
                         sl.minValue = lo;
                         sl.maxValue = hi;
-                        if (sl.value < lo) sl.value = lo;
-                        else if (sl.value > hi) sl.value = hi;
+                        float clamped = Mathf.Clamp(prev, lo, hi);
+                        if (Mathf.Abs(clamped - prev) > 0.0005f)
+                            sl.value = clamped;
+                        else
+                            sl.SetValueWithoutNotify(clamped);
                     }
                 }
             }
@@ -2893,28 +2907,41 @@ namespace DandadanMatePlugin
                                     targetY = targetBottom - h;
                                 }
                             }
+                            // Always keep avatar center visible on the current monitor's work area (never off-screen!)
+                            if (GetCurrentMonitorInfoEx(out _, out RECT curWork, out _))
+                            {
+                                int minX = curWork.Left + 80 - w / 2;
+                                int maxX = curWork.Right - 80 - w / 2;
+                                int minY = curWork.Top + 60 - h / 2;
+                                int maxY = curWork.Bottom - 60 - h / 2;
+                                targetX = Mathf.Clamp(targetX, minX, maxX);
+                                targetY = Mathf.Clamp(targetY, minY, maxY);
+                            }
                             bool ok = MoveWindow(hwnd, targetX, targetY, w, h, true);
                             GetWindowRect(hwnd, out RECT after);
                             DandadanBootstrap.Log($"RestoreWin[{tag}]: res={GetResolutionProfileKey()} before=({wr.Left},{wr.Top},{w}x{h}) req=({targetX},{targetY}) ok={ok} after=({after.Left},{after.Top})");
                         }
                     }
                 }
-                if (cfgHasSavedScale && cfgSavedScale >= 0.08f)
+                if (cfgHasSavedScale && cfgSavedScale >= 0.05f)
                 {
+                    float lo = Mathf.Clamp(cfgMinAvatarScale, 0.05f, 2.9f);
+                    float hi = Mathf.Clamp(cfgMaxAvatarScale, lo + 0.05f, 3.0f);
+                    float safeScale = Mathf.Clamp(cfgSavedScale, lo, hi);
                     UnlockAvatarScaleLimits();
                     foreach (var sc in FindObjectsByType<AvatarScaleController>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                     {
-                        SetField(sc, "targetSize", cfgSavedScale);
+                        SetField(sc, "targetSize", safeScale);
                         if (GetField(sc, "modelRoot") is Transform mr && mr != null)
-                            mr.localScale = Vector3.one * cfgSavedScale;
+                            mr.localScale = Vector3.one * safeScale;
                         var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                        if (sl != null) sl.value = cfgSavedScale;
+                        if (sl != null) sl.SetValueWithoutNotify(safeScale);
                     }
                     var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
                     if (sliders != null)
                     {
                         var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                        if (sl != null) sl.value = cfgSavedScale;
+                        if (sl != null) sl.SetValueWithoutNotify(safeScale);
                     }
                 }
                 // Restore sitting state if avatar was sitting before restart
