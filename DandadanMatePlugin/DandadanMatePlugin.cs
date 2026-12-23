@@ -309,6 +309,12 @@ namespace DandadanMatePlugin
         private Dictionary<string, bool> cfgPerSitLockHead = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, bool> cfgPerSitLockLFoot = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, bool> cfgPerSitLockRFoot = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private string lockedLFootPoseKey = "";
+        private Quaternion lockedLLowerLegRot = Quaternion.identity;
+        private Quaternion lockedLFootRot = Quaternion.identity;
+        private string lockedRFootPoseKey = "";
+        private Quaternion lockedRLowerLegRot = Quaternion.identity;
+        private Quaternion lockedRFootRot = Quaternion.identity;
         private Dictionary<string, float> cfgModelHeadMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelSpineMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelHeadPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -4408,17 +4414,41 @@ namespace DandadanMatePlugin
                     }
                     if (cfgPerSitLockLFoot.TryGetValue(activeSitClipKey, out bool lockLF) && lockLF)
                     {
+                        var ll = anim.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
                         var lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
                         var lt = anim.GetBoneTransform(HumanBodyBones.LeftToes);
-                        if (lf != null) lf.localRotation = Quaternion.identity;
+                        if (!string.Equals(lockedLFootPoseKey, activeSitClipKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            lockedLFootPoseKey = activeSitClipKey;
+                            if (ll != null) lockedLLowerLegRot = ll.localRotation;
+                            if (lf != null) lockedLFootRot = lf.localRotation;
+                        }
+                        if (ll != null) ll.localRotation = lockedLLowerLegRot;
+                        if (lf != null) lf.localRotation = lockedLFootRot;
                         if (lt != null) lt.localRotation = Quaternion.identity;
+                    }
+                    else if (!string.IsNullOrEmpty(lockedLFootPoseKey))
+                    {
+                        lockedLFootPoseKey = "";
                     }
                     if (cfgPerSitLockRFoot.TryGetValue(activeSitClipKey, out bool lockRF) && lockRF)
                     {
+                        var rl = anim.GetBoneTransform(HumanBodyBones.RightLowerLeg);
                         var rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
                         var rt = anim.GetBoneTransform(HumanBodyBones.RightToes);
-                        if (rf != null) rf.localRotation = Quaternion.identity;
+                        if (!string.Equals(lockedRFootPoseKey, activeSitClipKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            lockedRFootPoseKey = activeSitClipKey;
+                            if (rl != null) lockedRLowerLegRot = rl.localRotation;
+                            if (rf != null) lockedRFootRot = rf.localRotation;
+                        }
+                        if (rl != null) rl.localRotation = lockedRLowerLegRot;
+                        if (rf != null) rf.localRotation = lockedRFootRot;
                         if (rt != null) rt.localRotation = Quaternion.identity;
+                    }
+                    else if (!string.IsNullOrEmpty(lockedRFootPoseKey))
+                    {
+                        lockedRFootPoseKey = "";
                     }
                 }
                 catch { }
