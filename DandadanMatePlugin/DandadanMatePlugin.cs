@@ -265,6 +265,8 @@ namespace DandadanMatePlugin
         private Dictionary<string, float> cfgPerSitSpine = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitLLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitRLeg = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgPerSitLArm = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, float> cfgPerSitRArm = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, bool> cfgPerSitClip = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelHeadMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelSpineMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -626,6 +628,18 @@ namespace DandadanMatePlugin
                                 string pk = k.Substring("SitRLeg_".Length).Trim();
                                 if (!string.IsNullOrEmpty(pk)) cfgPerSitRLeg[pk] = rlVal;
                             }
+                            else if (k.StartsWith("SitLArm_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float laVal))
+                            {
+                                string pk = k.Substring("SitLArm_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitLArm[pk] = laVal;
+                            }
+                            else if (k.StartsWith("SitRArm_", StringComparison.OrdinalIgnoreCase) &&
+                                float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float raVal))
+                            {
+                                string pk = k.Substring("SitRArm_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitRArm[pk] = raVal;
+                            }
                             else if (k.StartsWith("SitClip_", StringComparison.OrdinalIgnoreCase) &&
                                 bool.TryParse(v, out bool scVal))
                             {
@@ -777,6 +791,10 @@ namespace DandadanMatePlugin
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitLLeg_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitRLeg.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitRLeg_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgPerSitLArm.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitLArm_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
+                foreach (var kv in cfgPerSitRArm.OrderBy(x => x.Key))
+                    if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitRArm_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitClip.OrderBy(x => x.Key))
                     lines.Add($"SitClip_{kv.Key}={kv.Value}");
                 foreach (var kv in cfgPerSitDepthZ.OrderBy(x => x.Key))
@@ -3813,6 +3831,8 @@ namespace DandadanMatePlugin
                     sliderTextBufs.Remove("Sit Spine");
                     sliderTextBufs.Remove("Sit L-Leg");
                     sliderTextBufs.Remove("Sit R-Leg");
+                    sliderTextBufs.Remove("Sit L-Arm");
+                    sliderTextBufs.Remove("Sit R-Arm");
                     sliderTextBufs.Remove("Taskbar Depth Z");
                     sliderTextBufs.Remove("Taskbar Depth Yaw");
                     try
@@ -4118,6 +4138,18 @@ namespace DandadanMatePlugin
                     {
                         var b = anim.GetBoneTransform(HumanBodyBones.RightUpperLeg);
                         if (b != null) b.rotation = Quaternion.AngleAxis(rlDeg, axis) * b.rotation;
+                    }
+                    float laDeg = GetSavedSitBone(cfgPerSitLArm, activeSitClipKey);
+                    float raDeg = GetSavedSitBone(cfgPerSitRArm, activeSitClipKey);
+                    if (Mathf.Abs(laDeg) > 0.01f)
+                    {
+                        var b = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+                        if (b != null) b.rotation = Quaternion.AngleAxis(laDeg, axis) * b.rotation;
+                    }
+                    if (Mathf.Abs(raDeg) > 0.01f)
+                    {
+                        var b = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+                        if (b != null) b.rotation = Quaternion.AngleAxis(raDeg, axis) * b.rotation;
                     }
                 }
                 catch { }
@@ -4492,6 +4524,10 @@ namespace DandadanMatePlugin
                         if (DrawSlider("Sit L-Leg", ref llV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitLLeg, activeSitClipKey, llV); SaveConfig(); }
                         float rlV = GetSavedSitBone(cfgPerSitRLeg, activeSitClipKey);
                         if (DrawSlider("Sit R-Leg", ref rlV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitRLeg, activeSitClipKey, rlV); SaveConfig(); }
+                        float laV = GetSavedSitBone(cfgPerSitLArm, activeSitClipKey);
+                        if (DrawSlider("Sit L-Arm", ref laV, -45f, 45f, 0f)) { SetSavedSitBone(cfgPerSitLArm, activeSitClipKey, laV); SaveConfig(); }
+                        float raV = GetSavedSitBone(cfgPerSitRArm, activeSitClipKey);
+                        if (DrawSlider("Sit R-Arm", ref raV, -45f, 45f, 0f)) { SetSavedSitBone(cfgPerSitRArm, activeSitClipKey, raV); SaveConfig(); }
                     }
                 }
                 bool clipPose = GetSavedSitClip(activeSitClipKey);
