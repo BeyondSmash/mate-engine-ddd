@@ -2905,17 +2905,14 @@ namespace DandadanMatePlugin
                                     targetX = Mathf.RoundToInt(work.Left + cfgSavedAnchorX * workW - w * 0.5f);
                                     int targetBottom = Mathf.RoundToInt(work.Bottom - cfgSavedAnchorBottom * workH);
                                     targetY = targetBottom - h;
+                                    // Always keep avatar center visible on the TARGET monitor's work area!
+                                    int minX = work.Left + 100 - w / 2;
+                                    int maxX = work.Right - 100 - w / 2;
+                                    int minY = work.Top + 80 - h / 2;
+                                    int maxY = work.Bottom - 80 - h / 2;
+                                    targetX = Mathf.Clamp(targetX, minX, maxX);
+                                    targetY = Mathf.Clamp(targetY, minY, maxY);
                                 }
-                            }
-                            // Always keep avatar center visible on the current monitor's work area (never off-screen!)
-                            if (GetCurrentMonitorInfoEx(out _, out RECT curWork, out _))
-                            {
-                                int minX = curWork.Left + 80 - w / 2;
-                                int maxX = curWork.Right - 80 - w / 2;
-                                int minY = curWork.Top + 60 - h / 2;
-                                int maxY = curWork.Bottom - 60 - h / 2;
-                                targetX = Mathf.Clamp(targetX, minX, maxX);
-                                targetY = Mathf.Clamp(targetY, minY, maxY);
                             }
                             bool ok = MoveWindow(hwnd, targetX, targetY, w, h, true);
                             GetWindowRect(hwnd, out RECT after);
@@ -2934,14 +2931,16 @@ namespace DandadanMatePlugin
                         SetField(sc, "targetSize", safeScale);
                         if (GetField(sc, "modelRoot") is Transform mr && mr != null)
                             mr.localScale = Vector3.one * safeScale;
+                        if (GetField(sc, "currentModel") is GameObject cm && cm != null)
+                            cm.transform.localScale = Vector3.one * safeScale;
                         var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                        if (sl != null) sl.SetValueWithoutNotify(safeScale);
+                        if (sl != null) sl.value = safeScale;
                     }
                     var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
                     if (sliders != null)
                     {
                         var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                        if (sl != null) sl.SetValueWithoutNotify(safeScale);
+                        if (sl != null) sl.value = safeScale;
                     }
                 }
                 // Restore sitting state if avatar was sitting before restart
