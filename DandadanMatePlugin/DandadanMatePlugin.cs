@@ -5225,8 +5225,11 @@ namespace DandadanMatePlugin
                 if (sh != null)
                 {
                     ghostDepthOnlyMat = new Material(sh) { hideFlags = HideFlags.HideAndDontSave };
-                    ghostDepthOnlyMat.SetInt("_SrcBlend", 0); // Zero
-                    ghostDepthOnlyMat.SetInt("_DstBlend", 1); // One
+                    // Write 1/255 invisible alpha (0.004) so the fill is visually 0% transparent
+                    // while MateEngineX's alpha hit-tester still lets you scroll-scale & drag her when Click Passthrough is OFF!
+                    ghostDepthOnlyMat.SetInt("_SrcBlend", 1); // One
+                    ghostDepthOnlyMat.SetInt("_DstBlend", 0); // Zero
+                    ghostDepthOnlyMat.SetColor("_Color", new Color(0f, 0f, 0f, 0.005f));
                     ghostDepthOnlyMat.SetInt("_Cull", 2);     // Back
                     ghostDepthOnlyMat.SetInt("_ZWrite", 1);
                     ghostDepthOnlyMat.SetInt("_ZTest", 4);    // LessEqual
