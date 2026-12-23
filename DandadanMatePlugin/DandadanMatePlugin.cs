@@ -3354,9 +3354,8 @@ namespace DandadanMatePlugin
                     string curRes = GetResolutionProfileKey();
                     if (!string.IsNullOrEmpty(lastMonitorResKey) && curRes != lastMonitorResKey)
                     {
-                        DandadanBootstrap.Log($"Resolution changed: {lastMonitorResKey} -> {curRes}; re-anchoring & syncing Sit Y-Off");
+                        DandadanBootstrap.Log($"Resolution changed: {lastMonitorResKey} -> {curRes}; syncing Sit Y-Off");
                         lastMonitorResKey = curRes;
-                        ApplySavedSessionOnce("resChange");
                         if (!string.IsNullOrEmpty(activeSitClipKey))
                         {
                             ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
