@@ -3022,6 +3022,31 @@ namespace DandadanMatePlugin
                         }
                         if (!string.IsNullOrEmpty(cfgSavedSitClipName))
                             ApplySitYOffsetDirect(GetSavedSitYOffset(cfgSavedSitClipName));
+
+                        // Align restored sitting avatar's hips directly onto the taskbar top (work.Bottom) so she never floats
+                        if (tag == "pass2" && anim != null && anim.isHuman && Camera.main != null)
+                        {
+                            IntPtr hwndSit = GetUnityHwnd();
+                            if (hwndSit != IntPtr.Zero && GetWindowRect(hwndSit, out RECT wrSit) && GetCurrentMonitorInfoEx(out _, out RECT wkSit, out _))
+                            {
+                                Transform hipsT = anim.GetBoneTransform(HumanBodyBones.Hips);
+                                if (hipsT != null)
+                                {
+                                    int ww = wrSit.Right - wrSit.Left;
+                                    int wh2 = wrSit.Bottom - wrSit.Top;
+                                    float poseOffWorld = !string.IsNullOrEmpty(cfgSavedSitClipName) ? GetSavedSitYOffset(cfgSavedSitClipName) : 0f;
+                                    Vector3 seatWorld = hipsT.position - new Vector3(0f, poseOffWorld, 0f);
+                                    Vector3 sp = Camera.main.WorldToScreenPoint(seatWorld);
+                                    if (sp.z > 0.01f)
+                                    {
+                                        float fromTop = (Camera.main.pixelHeight - sp.y) * ((float)wh2 / Mathf.Max(1, Camera.main.pixelHeight));
+                                        int snapY = Mathf.RoundToInt(wkSit.Bottom - fromTop);
+                                        MoveWindow(hwndSit, wrSit.Left, snapY, ww, wh2, true);
+                                        DandadanBootstrap.Log($"RestoreSitSnap: work.Bottom={wkSit.Bottom} fromTop={fromTop:F1} snapY={snapY}");
+                                    }
+                                }
+                            }
+                        }
                     }
                     catch (Exception sex) { DandadanBootstrap.Log($"RestoreSit error: {sex.Message}"); }
                 }
