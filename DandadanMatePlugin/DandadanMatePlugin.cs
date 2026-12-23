@@ -114,13 +114,21 @@ namespace DandadanMatePlugin
         private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
         private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X, Y; }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out POINT lpPoint);
+
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
         private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
         [DllImport("user32.dll")]
         private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
         private const int GWL_EXSTYLE = -20;
         private const long WS_EX_LAYERED = 0x00080000L;
+        private const long WS_EX_TRANSPARENT = 0x00000020L;
         private const uint LWA_ALPHA = 0x00000002;
+        private const int VK_MBUTTON = 0x04;
 
         private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
@@ -216,6 +224,35 @@ namespace DandadanMatePlugin
         private float cfgRimG = 1.0f;
         private float cfgRimB = 1.0f;
         private float cfgModelOpacity = 1.0f;
+        private bool cfgHoverGhostOutline = false;
+        private bool cfgClickPassthrough = false;
+        private bool hoverGhostActive = false;
+        private bool isHoveringAvatarNow = false;
+        private bool prevMButtonDown = false;
+        private bool appliedPassthroughExStyle = false;
+        private float passthroughToastTimer = 0f;
+        private string passthroughToastText = "";
+        private struct SavedGhostMatState
+        {
+            public Color color;
+            public Color shadeColor;
+            public Color emissionColor;
+            public Color outlineColor;
+            public float outlineWidthMode;
+            public float outlineWidth;
+            public float outlineColorMode;
+            public float blendMode;
+            public float srcBlend;
+            public float dstBlend;
+            public float zWrite;
+            public int renderQueue;
+            public bool kwAlphaTest;
+            public bool kwAlphaBlend;
+            public bool kwOutlineWorld;
+            public bool kwOutlineScreen;
+            public bool kwOutlineFixed;
+        }
+        private readonly Dictionary<Material, SavedGhostMatState> savedGhostMats = new Dictionary<Material, SavedGhostMatState>();
         private float cfgMinAvatarScale = 0.08f;
         private float cfgMaxAvatarScale = 3.0f;
         private int cfgOpacityMode = 0; // 0=Flattened 2D (DWM), 1=3D Depth-Sorted, 2=3D Soft Blend
@@ -555,6 +592,8 @@ namespace DandadanMatePlugin
                         case "AOG": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOG); break;
                         case "AOB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOB); break;
                         case "ModelOpacity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelOpacity); break;
+                        case "HoverGhostOutline": bool.TryParse(v, out cfgHoverGhostOutline); break;
+                        case "ClickPassthrough": bool.TryParse(v, out cfgClickPassthrough); break;
                         case "MinAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMinAvatarScale); break;
                         case "MaxAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMaxAvatarScale); break;
                         case "OpacityMode": int.TryParse(v, out cfgOpacityMode); break;
@@ -779,6 +818,8 @@ namespace DandadanMatePlugin
                     $"AOG={cfgAOG.ToString(CultureInfo.InvariantCulture)}",
                     $"AOB={cfgAOB.ToString(CultureInfo.InvariantCulture)}",
                     $"ModelOpacity={cfgModelOpacity.ToString(CultureInfo.InvariantCulture)}",
+                    $"HoverGhostOutline={cfgHoverGhostOutline}",
+                    $"ClickPassthrough={cfgClickPassthrough}",
                     $"MinAvatarScale={cfgMinAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"MaxAvatarScale={cfgMaxAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"OpacityMode={cfgOpacityMode}",
@@ -2716,8 +2757,15 @@ namespace DandadanMatePlugin
             bool changed = false;
             try
             {
+                // Never snapshot mid-drag window coordinates
+                bool draggingNow = false;
+                var whChk = FindFirstObjectByType<AvatarWindowHandler>();
+                if (whChk != null && GetField(whChk, "wasDragging") is bool wd && wd) draggingNow = true;
+                if (!draggingNow && !string.IsNullOrEmpty(activeSitClipKey) &&
+                    activeSitClipKey.IndexOf("DRAGGING", StringComparison.OrdinalIgnoreCase) >= 0) draggingNow = true;
+
                 IntPtr hwnd = GetUnityHwnd();
-                if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
+                if (!draggingNow && hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
                 {
                     if (!cfgHasSavedWinPos || wr.Left != cfgSavedWinX || wr.Top != cfgSavedWinY)
                     {
@@ -3866,6 +3914,7 @@ namespace DandadanMatePlugin
             if (!startupRevealed)
                 SetRenderersEnabled(currAvatar, false);
             UpdateCameraHeadroom(currAvatar);
+            UpdateHoverGhostAndPassthrough(currAvatar);
 
             var anim = GetCurrentAvatarAnimator();
 
@@ -4428,6 +4477,7 @@ namespace DandadanMatePlugin
             }
 
             DrawSpeechBubble();
+            DrawPassthroughIndicator();
 
             if (!showWindow) return;
             windowRect.width = 500f;
@@ -4661,6 +4711,244 @@ namespace DandadanMatePlugin
             return clicked;
         }
 
+        private bool GetAvatarGuiRect(GameObject currAvatar, Camera cam, out Rect guiRect)
+        {
+            guiRect = default;
+            if (currAvatar == null || cam == null) return false;
+            var renderers = currAvatar.GetComponentsInChildren<Renderer>(false);
+            if (renderers == null || renderers.Length == 0) return false;
+            bool hasBounds = false;
+            Bounds total = new Bounds();
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                var r = renderers[i];
+                if (r == null || !r.enabled || IsShadowMesh(r)) continue;
+                if (!hasBounds) { total = r.bounds; hasBounds = true; }
+                else total.Encapsulate(r.bounds);
+            }
+            if (!hasBounds) return false;
+
+            Vector3 c = total.center;
+            Vector3 e = total.extents;
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minY = float.MaxValue, maxY = float.MinValue;
+            for (int xi = -1; xi <= 1; xi += 2)
+            for (int yi = -1; yi <= 1; yi += 2)
+            for (int zi = -1; zi <= 1; zi += 2)
+            {
+                Vector3 wp = new Vector3(c.x + e.x * xi, c.y + e.y * yi, c.z + e.z * zi);
+                Vector3 sp = cam.WorldToScreenPoint(wp);
+                if (sp.z <= 0.01f) continue;
+                float gx = sp.x;
+                float gy = Screen.height - sp.y;
+                if (gx < minX) minX = gx;
+                if (gx > maxX) maxX = gx;
+                if (gy < minY) minY = gy;
+                if (gy > maxY) maxY = gy;
+            }
+            if (minX >= maxX || minY >= maxY) return false;
+            float w = maxX - minX;
+            float insetX = w * 0.10f;
+            guiRect = new Rect(minX + insetX, minY, Mathf.Max(20f, w - insetX * 2f), maxY - minY);
+            return true;
+        }
+
+        private void SetHoverGhostMaterials(GameObject currAvatar, bool enable)
+        {
+            if (hoverGhostActive == enable && (!enable || savedGhostMats.Count > 0)) return;
+            hoverGhostActive = enable;
+
+            if (!enable)
+            {
+                foreach (var kv in savedGhostMats)
+                {
+                    var m = kv.Key;
+                    if (m == null) continue;
+                    var s = kv.Value;
+                    if (m.HasProperty("_Color")) m.SetColor("_Color", s.color);
+                    if (m.HasProperty("_ShadeColor")) m.SetColor("_ShadeColor", s.shadeColor);
+                    if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", s.emissionColor);
+                    if (m.HasProperty("_OutlineColor")) m.SetColor("_OutlineColor", s.outlineColor);
+                    if (m.HasProperty("_OutlineWidthMode")) m.SetFloat("_OutlineWidthMode", s.outlineWidthMode);
+                    if (m.HasProperty("_OutlineWidth")) m.SetFloat("_OutlineWidth", s.outlineWidth);
+                    if (m.HasProperty("_OutlineColorMode")) m.SetFloat("_OutlineColorMode", s.outlineColorMode);
+                    if (m.HasProperty("_BlendMode")) m.SetFloat("_BlendMode", s.blendMode);
+                    if (m.HasProperty("_SrcBlend")) m.SetFloat("_SrcBlend", s.srcBlend);
+                    if (m.HasProperty("_DstBlend")) m.SetFloat("_DstBlend", s.dstBlend);
+                    if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", s.zWrite);
+                    m.renderQueue = s.renderQueue;
+                    if (s.kwAlphaTest) m.EnableKeyword("_ALPHATEST_ON"); else m.DisableKeyword("_ALPHATEST_ON");
+                    if (s.kwAlphaBlend) m.EnableKeyword("_ALPHABLEND_ON"); else m.DisableKeyword("_ALPHABLEND_ON");
+                    if (s.kwOutlineWorld) m.EnableKeyword("MTOON_OUTLINE_WIDTH_WORLD"); else m.DisableKeyword("MTOON_OUTLINE_WIDTH_WORLD");
+                    if (s.kwOutlineScreen) m.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN"); else m.DisableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
+                    if (s.kwOutlineFixed) m.EnableKeyword("MTOON_OUTLINE_COLOR_FIXED"); else m.DisableKeyword("MTOON_OUTLINE_COLOR_FIXED");
+                }
+                savedGhostMats.Clear();
+                return;
+            }
+
+            if (currAvatar == null) return;
+            foreach (var r in currAvatar.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null || IsShadowMesh(r)) continue;
+                var mats = r.sharedMaterials;
+                if (mats == null) continue;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    var m = mats[i];
+                    if (m == null) continue;
+                    if (!savedGhostMats.ContainsKey(m))
+                    {
+                        savedGhostMats[m] = new SavedGhostMatState
+                        {
+                            color = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white,
+                            shadeColor = m.HasProperty("_ShadeColor") ? m.GetColor("_ShadeColor") : Color.white,
+                            emissionColor = m.HasProperty("_EmissionColor") ? m.GetColor("_EmissionColor") : Color.black,
+                            outlineColor = m.HasProperty("_OutlineColor") ? m.GetColor("_OutlineColor") : Color.black,
+                            outlineWidthMode = m.HasProperty("_OutlineWidthMode") ? m.GetFloat("_OutlineWidthMode") : 0f,
+                            outlineWidth = m.HasProperty("_OutlineWidth") ? m.GetFloat("_OutlineWidth") : 0f,
+                            outlineColorMode = m.HasProperty("_OutlineColorMode") ? m.GetFloat("_OutlineColorMode") : 0f,
+                            blendMode = m.HasProperty("_BlendMode") ? m.GetFloat("_BlendMode") : 0f,
+                            srcBlend = m.HasProperty("_SrcBlend") ? m.GetFloat("_SrcBlend") : 1f,
+                            dstBlend = m.HasProperty("_DstBlend") ? m.GetFloat("_DstBlend") : 0f,
+                            zWrite = m.HasProperty("_ZWrite") ? m.GetFloat("_ZWrite") : 1f,
+                            renderQueue = m.renderQueue,
+                            kwAlphaTest = m.IsKeywordEnabled("_ALPHATEST_ON"),
+                            kwAlphaBlend = m.IsKeywordEnabled("_ALPHABLEND_ON"),
+                            kwOutlineWorld = m.IsKeywordEnabled("MTOON_OUTLINE_WIDTH_WORLD"),
+                            kwOutlineScreen = m.IsKeywordEnabled("MTOON_OUTLINE_WIDTH_SCREEN"),
+                            kwOutlineFixed = m.IsKeywordEnabled("MTOON_OUTLINE_COLOR_FIXED"),
+                        };
+                    }
+                    // 0% opacity transparent fill (retaining depth write to occlude interior lines) + crisp white silhouette stroke
+                    if (m.HasProperty("_BlendMode")) m.SetFloat("_BlendMode", 2f);
+                    if (m.HasProperty("_SrcBlend")) m.SetFloat("_SrcBlend", 5f);  // SrcAlpha
+                    if (m.HasProperty("_DstBlend")) m.SetFloat("_DstBlend", 10f); // OneMinusSrcAlpha
+                    if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", 1f);
+                    if (m.HasProperty("_Color")) m.SetColor("_Color", new Color(1f, 1f, 1f, 0f));
+                    if (m.HasProperty("_ShadeColor")) m.SetColor("_ShadeColor", new Color(1f, 1f, 1f, 0f));
+                    if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", Color.black);
+                    m.DisableKeyword("_ALPHATEST_ON");
+                    m.EnableKeyword("_ALPHABLEND_ON");
+
+                    if (m.HasProperty("_OutlineWidthMode")) m.SetFloat("_OutlineWidthMode", 2f); // ScreenCoordinates
+                    if (m.HasProperty("_OutlineWidth")) m.SetFloat("_OutlineWidth", 0.28f);
+                    if (m.HasProperty("_OutlineColorMode")) m.SetFloat("_OutlineColorMode", 0f); // FixedColor
+                    if (m.HasProperty("_OutlineColor")) m.SetColor("_OutlineColor", Color.white);
+                    m.DisableKeyword("MTOON_OUTLINE_WIDTH_WORLD");
+                    m.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
+                    m.EnableKeyword("MTOON_OUTLINE_COLOR_FIXED");
+                }
+            }
+        }
+
+        private void UpdateHoverGhostAndPassthrough(GameObject currAvatar)
+        {
+            if (passthroughToastTimer > 0f) passthroughToastTimer -= Time.deltaTime;
+
+            IntPtr hwnd = GetUnityHwnd();
+            var cam = Camera.main;
+            bool overMenu = false;
+            bool overAvatar = false;
+
+            if (hwnd != IntPtr.Zero && GetCursorPos(out POINT pt) && GetWindowRect(hwnd, out RECT wr))
+            {
+                int winW = Mathf.Max(1, wr.Right - wr.Left);
+                int winH = Mathf.Max(1, wr.Bottom - wr.Top);
+                float gx = (pt.X - wr.Left) * ((float)Screen.width / winW);
+                float gy = (pt.Y - wr.Top) * ((float)Screen.height / winH);
+
+                if (showWindow && windowRect.Contains(new Vector2(gx, gy)))
+                    overMenu = true;
+
+                if (startupRevealed && !avatarHidden && !hiddenByFullscreen && !overMenu &&
+                    GetAvatarGuiRect(currAvatar, cam, out Rect avRect))
+                {
+                    overAvatar = avRect.Contains(new Vector2(gx, gy));
+                }
+            }
+            isHoveringAvatarNow = overAvatar;
+
+            // Middle-mouse button click on avatar toggles Click Passthrough ON/OFF (works even while passthrough is ON!)
+            bool mDown = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+            if (mDown && !prevMButtonDown && overAvatar && !overMenu)
+            {
+                cfgClickPassthrough = !cfgClickPassthrough;
+                passthroughToastText = cfgClickPassthrough ? "CLICK PASSTHROUGH: ON" : "CLICK PASSTHROUGH: OFF";
+                passthroughToastTimer = 2.2f;
+                SaveConfig();
+            }
+            prevMButtonDown = mDown;
+
+            // Enforce Win32 WS_EX_TRANSPARENT when Click Passthrough is enabled (keep Ctrl+Alt+M menu clickable!)
+            if (hwnd != IntPtr.Zero)
+            {
+                bool wantTransparent = cfgClickPassthrough && !overMenu;
+                if (wantTransparent)
+                {
+                    long ex = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
+                    if ((ex & WS_EX_TRANSPARENT) == 0)
+                        SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_LAYERED | WS_EX_TRANSPARENT));
+                    appliedPassthroughExStyle = true;
+                }
+                else if (appliedPassthroughExStyle)
+                {
+                    long ex = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
+                    if ((ex & WS_EX_TRANSPARENT) != 0)
+                        SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(ex & ~WS_EX_TRANSPARENT));
+                    appliedPassthroughExStyle = false;
+                }
+            }
+
+            // Hover Ghost Silhouette: white stroke + 0% fill while hovering avatar (suppressed while dragging)
+            bool draggingNow = false;
+            var whDrag = FindFirstObjectByType<AvatarWindowHandler>();
+            if (whDrag != null && GetField(whDrag, "wasDragging") is bool wd && wd) draggingNow = true;
+            bool wantGhost = cfgHoverGhostOutline && overAvatar && !draggingNow;
+            if (wantGhost != hoverGhostActive)
+                SetHoverGhostMaterials(currAvatar, wantGhost);
+        }
+
+        private void DrawPassthroughIndicator()
+        {
+            if (!startupRevealed || avatarHidden || hiddenByFullscreen) return;
+            bool showToast = passthroughToastTimer > 0f && !string.IsNullOrEmpty(passthroughToastText);
+            bool showHoverBadge = !showToast && cfgClickPassthrough && isHoveringAvatarNow;
+            if (!showToast && !showHoverBadge) return;
+
+            var currAvatar = GetCurrentAvatarObject();
+            var cam = Camera.main;
+            if (currAvatar == null || cam == null) return;
+
+            Vector3 anchor = currAvatar.transform.position + Vector3.up * 1.55f;
+            var anim = GetCurrentAvatarAnimator();
+            if (anim != null)
+            {
+                var head = anim.GetBoneTransform(HumanBodyBones.Head);
+                if (head != null) anchor = head.position + Vector3.up * 0.28f;
+            }
+            Vector3 sp = cam.WorldToScreenPoint(anchor);
+            if (sp.z <= 0f) return;
+
+            string msg = showToast ? passthroughToastText : "PASSTHROUGH ON (MMB)";
+            string hex = cfgClickPassthrough ? "#38BDF8" : "#FBBF24";
+            string rich = $"<size=13><color={hex}><b>{msg}</b></color></size>";
+            var gc = new GUIContent(rich);
+            GUI.skin.label.CalcMinMaxWidth(gc, out _, out float mw);
+            float bw = Mathf.Clamp(mw + 24f, 120f, 260f);
+            float bh = 28f;
+            float bx = Mathf.Clamp(sp.x - bw * 0.5f, 8f, Mathf.Max(8f, Screen.width - bw - 8f));
+            float by = Mathf.Clamp((Screen.height - sp.y) - bh - 10f, 8f, Mathf.Max(8f, Screen.height - bh - 8f));
+
+            Color prevC = GUI.color;
+            float alpha = showToast ? Mathf.Clamp01(passthroughToastTimer * 1.4f) : 0.85f;
+            GUI.color = new Color(0.06f, 0.08f, 0.12f, 0.90f * alpha);
+            GUI.DrawTexture(new Rect(bx, by, bw, bh), opaqueBgTex != null ? opaqueBgTex : Texture2D.whiteTexture);
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            GUI.Label(new Rect(bx + 12f, by + 4f, bw - 20f, bh), rich);
+            GUI.color = prevC;
+        }
+
         private void DrawWindow(int id)
         {
             // Draw deep dark header bar ON TOP of Unity's gray window chrome for crisp WCAG AAA contrast
@@ -4703,6 +4991,21 @@ namespace DandadanMatePlugin
                 if (DrawSlider("Opacity", ref cfgModelOpacity, 0.05f, 1.0f, 1.0f))
                 {
                     ApplyOpacity();
+                    SaveConfig();
+                }
+                bool newGhost = GUILayout.Toggle(cfgHoverGhostOutline, " Hover Ghost Silhouette (white stroke, 0% fill)");
+                if (newGhost != cfgHoverGhostOutline)
+                {
+                    cfgHoverGhostOutline = newGhost;
+                    if (!cfgHoverGhostOutline && hoverGhostActive) SetHoverGhostMaterials(GetCurrentAvatarObject(), false);
+                    SaveConfig();
+                }
+                bool newPass = GUILayout.Toggle(cfgClickPassthrough, " Click Passthrough (MMB on avatar toggles)");
+                if (newPass != cfgClickPassthrough)
+                {
+                    cfgClickPassthrough = newPass;
+                    passthroughToastText = cfgClickPassthrough ? "CLICK PASSTHROUGH: ON" : "CLICK PASSTHROUGH: OFF";
+                    passthroughToastTimer = 2.2f;
                     SaveConfig();
                 }
                 bool scaleLimChg = false;
