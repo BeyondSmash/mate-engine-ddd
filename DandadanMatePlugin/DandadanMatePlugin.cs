@@ -235,6 +235,9 @@ namespace DandadanMatePlugin
         private PropertyInfo uwcIsClickThroughProp = null;
         private FieldInfo uwcIsHitTestField = null;
         private FieldInfo uwcOnObjectField = null;
+        private FieldInfo uwcOpacityThresholdField = null;
+        private float uwcOrigOpacityThreshold = 0.1f;
+        private bool uwcSavedOrigThreshold = false;
         private bool uwcOverrideActive = false;
         private float passthroughToastTimer = 0f;
         private string passthroughToastText = "";
@@ -5453,6 +5456,12 @@ namespace DandadanMatePlugin
                 uwcIsClickThroughProp = uwcType.GetProperty("isClickThrough", BindingFlags.Public | BindingFlags.Instance);
                 uwcIsHitTestField = uwcType.GetField("isHitTestEnabled", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
                 uwcOnObjectField = uwcType.GetField("onObject", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                uwcOpacityThresholdField = uwcType.GetField("opacityThreshold", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (uwcOpacityThresholdField != null && !uwcSavedOrigThreshold && uwcOpacityThresholdField.GetValue(inst) is float ot)
+                {
+                    uwcOrigOpacityThreshold = Mathf.Clamp(ot, 0.01f, 0.99f);
+                    uwcSavedOrigThreshold = true;
+                }
             }
             return cachedUwc;
         }
@@ -5500,30 +5509,36 @@ namespace DandadanMatePlugin
             if (wantGhost != hoverGhostActive)
                 SetHoverGhostMaterials(currAvatar, wantGhost);
 
-            // Coordinate click-through directly with Kirurobo.UniWindowController so its
-            // pixel-alpha hit-tester (opacityThreshold ~ 0.1) doesn't turn the invisible ghost fill
-            // click-through when Click Passthrough is OFF!
+            // Coordinate click-through directly with Kirurobo.UniWindowController via opacityThreshold!
+            // NOTE: NEVER set isHitTestEnabled = false, because UniWindowController.UpdateClickThrough()
+            // falls into its else branch `SetClickThrough(isTransparent)` -> forces click-through ON!
+            // Instead, keep isHitTestEnabled = true and steer opacityThreshold:
+            //   -1f => pickedColor.a >= -1f is always TRUE  -> onObject=true  -> isClickThrough=false (scrollable & draggable even on 0% ghost fill!)
+            //    2f => pickedColor.a >=  2f is always FALSE -> onObject=false -> isClickThrough=true  (clean Click Passthrough ON!)
+            //   orig (0.1f) => normal pixel-accurate hit-testing when cursor leaves the avatar.
             bool wantTransparent = cfgClickPassthrough && !overMenu;
             bool wantSolidGhostHit = wantGhost && !cfgClickPassthrough && !overMenu;
             var uwc = GetUniWindowController();
-            if (uwc != null && uwcIsClickThroughProp != null && uwcIsHitTestField != null)
+            if (uwc != null && uwcIsClickThroughProp != null && uwcOpacityThresholdField != null)
             {
+                if (uwcIsHitTestField != null) uwcIsHitTestField.SetValue(uwc, true);
                 if (wantTransparent)
                 {
-                    uwcIsHitTestField.SetValue(uwc, false);
+                    uwcOpacityThresholdField.SetValue(uwc, 2.0f);
+                    uwcOnObjectField?.SetValue(uwc, false);
                     uwcIsClickThroughProp.SetValue(uwc, true, null);
                     uwcOverrideActive = true;
                 }
                 else if (wantSolidGhostHit || overMenu)
                 {
-                    uwcIsHitTestField.SetValue(uwc, false);
-                    uwcIsClickThroughProp.SetValue(uwc, false, null);
+                    uwcOpacityThresholdField.SetValue(uwc, -1.0f);
                     uwcOnObjectField?.SetValue(uwc, true);
+                    uwcIsClickThroughProp.SetValue(uwc, false, null);
                     uwcOverrideActive = true;
                 }
                 else if (uwcOverrideActive)
                 {
-                    uwcIsHitTestField.SetValue(uwc, true);
+                    uwcOpacityThresholdField.SetValue(uwc, uwcOrigOpacityThreshold);
                     uwcOverrideActive = false;
                 }
             }
