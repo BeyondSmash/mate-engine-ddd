@@ -3089,6 +3089,8 @@ namespace DandadanMatePlugin
             return 48f;
         }
 
+        private const int StockWindowHeight = 1024;
+
         private void UpdateCameraHeadroom(GameObject currAvatar)
         {
             var mainCam = Camera.main;
@@ -3101,9 +3103,7 @@ namespace DandadanMatePlugin
                 origScreenHeight = Screen.height;
             }
 
-            // Expand MateEngineX's transparent Unity window from 1024px up to full monitor height (e.g. 1440px)
-            // and scale Camera.main.fieldOfView proportionally so avatar pixel size stays 100% identical while
-            // eliminating top & bottom clipping at large scales!
+            // --- Phase 1: expand transparent window to full monitor height (once) ---
             if (!expandedWindowHeight && sessionRestored && origScreenHeight > 200)
             {
                 expandedWindowHeight = true;
@@ -3125,50 +3125,27 @@ namespace DandadanMatePlugin
                     }
                 }
             }
-            if (origScreenHeight > 200 && Screen.height > origScreenHeight + 8)
+
+            // --- Phase 2: FOV from fixed reference height (1024px) ---
+            // Preserves exact stock pixel size while expanding the transparent canvas to full monitor height (e.g. 1440px),
+            // eliminating both top and bottom 1024px window clipping without shifting Camera.main.position.y!
+            int curScreenH = Screen.height;
+            float targetFov = origCamFov;
+            if (curScreenH > StockWindowHeight + 8)
             {
-                float ratio = (float)Screen.height / origScreenHeight;
-                float newFov = 2f * Mathf.Atan(Mathf.Tan(origCamFov * 0.5f * 0.0174532925f) * ratio) * 57.2957795f;
-                if (Mathf.Abs(mainCam.fieldOfView - newFov) > 0.05f)
-                    mainCam.fieldOfView = newFov;
+                float winRatio = (float)curScreenH / StockWindowHeight;
+                targetFov = 2f * Mathf.Atan(Mathf.Tan(origCamFov * 0.5f * 0.0174532925f) * winRatio) * 57.2957795f;
             }
+            targetFov = Mathf.Clamp(targetFov, 10f, 150f);
+            if (Mathf.Abs(mainCam.fieldOfView - targetFov) > 0.05f)
+                mainCam.fieldOfView = targetFov;
 
-            var wh = FindFirstObjectByType<AvatarWindowHandler>();
-            bool whActive = wh != null && GetField(wh, "wasSitting") is bool ws && ws;
-            float curSc = currAvatar.transform.localScale.y;
-            // While sitting, shift Camera.main upward with scale (up to +0.65) so her head/limbs never clip the top.
-            float headroomDeltaY = whActive
-                ? Mathf.Clamp((curSc - 0.85f) * 0.65f, 0f, 0.65f)
-                : 0f;
+            // Keep Camera.main.position.y at stock origCamPosY so standing & sitting base alignment stay 100% exact
             Vector3 cp = mainCam.transform.position;
-            float targetCamY = origCamPosY + headroomDeltaY;
-            if (Mathf.Abs(cp.y - targetCamY) > 0.0005f)
+            if (Mathf.Abs(cp.y - origCamPosY) > 0.0005f)
             {
-                // Measure exact pixel shift of avatar's base (feet/root) before & after moving camera Y
-                Vector3 baseBefore = mainCam.WorldToScreenPoint(currAvatar.transform.position);
-                cp.y = targetCamY;
+                cp.y = origCamPosY;
                 mainCam.transform.position = cp;
-                Vector3 baseAfter = mainCam.WorldToScreenPoint(currAvatar.transform.position);
-
-                // If AvatarWindowHandler is NOT actively moving the OS window (wasSitting == false),
-                // shift the OS window vertically by the exact inverse pixel delta so the avatar's BASE
-                // stays 100% glued to the exact same desktop pixel!
-                if (!whActive)
-                {
-                    IntPtr hwnd = GetUnityHwnd();
-                    if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
-                    {
-                        int winW = wr.Right - wr.Left;
-                        int winH = wr.Bottom - wr.Top;
-                        float dpiY = (float)Screen.height / Mathf.Max(1, winH);
-                        // Unity screen Y increases upward; Windows desktop Y increases downward.
-                        // When cam moves UP, baseAfter.y < baseBefore.y (avatar moved DOWN in window),
-                        // so we move OS window UP (negative dWinY) by the exact same pixels!
-                        int dWinY = Mathf.RoundToInt((baseAfter.y - baseBefore.y) / Mathf.Max(0.1f, dpiY));
-                        if (dWinY != 0)
-                            MoveWindow(hwnd, wr.Left, wr.Top + dWinY, winW, winH, true);
-                    }
-                }
             }
         }
 
