@@ -162,7 +162,7 @@ namespace DandadanMatePlugin
         private bool avatarFrozen = false;
         private float blinkHoldTimer = 0f;
         private bool blinkSuppressUntilReset = false;
-        private float cfgBlinkMaxHold = 0.065f; // ~65ms crisp anime blink hold (4 frames @ 60fps)
+        private float cfgBlinkMaxHold = 0.095f; // ~95ms crisp anime blink hold, counted from when the eyes visibly close
         private float occluderScanTimer = 0f;
         private readonly List<Renderer> cachedOccluderRenderers = new List<Renderer>();
         private GameObject taskbarDepthQuad = null;
@@ -426,12 +426,12 @@ namespace DandadanMatePlugin
         private int manualMouthRow = -1; // -1 = Auto (dialogue visemes), 0..14 = manual override
         private bool cfgShowBigHands = false;
         private bool cfgAutoBigHands = true;
-        private Mesh cachedLeftBigHandMesh;
-        private Mesh cachedRightBigHandMesh;
-        private Material cachedBigHandMat;
-        private GameObject spawnedLeftBigHand;
-        private GameObject spawnedRightBigHand;
-        private int bigHandOwnerAvatarId = 0;
+        private float cfgBigHandSize = 1f;     // overall size
+        private float cfgBigHandFill = 0.22f;  // see-through centre opacity
+        private float cfgBigHandGlow = 0.6f;   // halo strength
+        private PsychicHand leftBigHand;
+        private PsychicHand rightBigHand;
+        private bool bigHandLoadFailed = false;
         private float bigHandShowLerp = 0f;
         private bool cfgShowSpeechBubble = true;
         private float cfgBubbleYOffset = -40f;
@@ -627,6 +627,9 @@ namespace DandadanMatePlugin
                         case "ClickPassthrough": bool.TryParse(v, out cfgClickPassthrough); break;
                         case "ShowBigHands": bool.TryParse(v, out cfgShowBigHands); break;
                         case "AutoBigHands": bool.TryParse(v, out cfgAutoBigHands); break;
+                        case "BigHandSize": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandSize); break;
+                        case "BigHandFill": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandFill); break;
+                        case "BigHandGlow": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandGlow); break;
                         case "CoatLapLift": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCoatLapLift); break;
                         case "MinAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMinAvatarScale); break;
                         case "MaxAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMaxAvatarScale); break;
@@ -876,6 +879,9 @@ namespace DandadanMatePlugin
                     $"ClickPassthrough={cfgClickPassthrough}",
                     $"ShowBigHands={cfgShowBigHands}",
                     $"AutoBigHands={cfgAutoBigHands}",
+                    $"BigHandSize={cfgBigHandSize.ToString(CultureInfo.InvariantCulture)}",
+                    $"BigHandFill={cfgBigHandFill.ToString(CultureInfo.InvariantCulture)}",
+                    $"BigHandGlow={cfgBigHandGlow.ToString(CultureInfo.InvariantCulture)}",
                     $"CoatLapLift={cfgCoatLapLift.ToString(CultureInfo.InvariantCulture)}",
                     $"MinAvatarScale={cfgMinAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"MaxAvatarScale={cfgMaxAvatarScale.ToString(CultureInfo.InvariantCulture)}",
@@ -3015,88 +3021,48 @@ namespace DandadanMatePlugin
 
             if (bigHandShowLerp <= 0.005f)
             {
-                if (spawnedLeftBigHand != null && spawnedLeftBigHand.activeSelf) spawnedLeftBigHand.SetActive(false);
-                if (spawnedRightBigHand != null && spawnedRightBigHand.activeSelf) spawnedRightBigHand.SetActive(false);
+                if (leftBigHand != null && leftBigHand.Root.activeSelf) leftBigHand.Root.SetActive(false);
+                if (rightBigHand != null && rightBigHand.Root.activeSelf) rightBigHand.Root.SetActive(false);
                 return;
             }
 
-            int avId = currAvatar.GetInstanceID();
-            if (spawnedLeftBigHand == null || spawnedRightBigHand == null || bigHandOwnerAvatarId != avId)
+            var cam = Camera.main;
+            if (cam == null || bigHandLoadFailed) return;
+            if (leftBigHand == null || rightBigHand == null)
             {
-                if (spawnedLeftBigHand != null) Destroy(spawnedLeftBigHand);
-                if (spawnedRightBigHand != null) Destroy(spawnedRightBigHand);
-                bigHandOwnerAvatarId = avId;
-
-                if (cachedLeftBigHandMesh == null)
-                    cachedLeftBigHandMesh = LoadDmeshFile(Path.Combine(cfgCompassRoot, "vrm_output", "Momo_LeftBigHand.dmesh"), "Momo_LeftBigHand");
-                if (cachedRightBigHandMesh == null)
-                    cachedRightBigHandMesh = LoadDmeshFile(Path.Combine(cfgCompassRoot, "vrm_output", "Momo_RightBigHand.dmesh"), "Momo_RightBigHand");
-                if (cachedBigHandMat == null)
+                var srcL = LoadDmeshFile(Path.Combine(cfgCompassRoot, "vrm_output", "Momo_LeftBigHand.dmesh"), "Momo_LeftBigHand");
+                var srcR = LoadDmeshFile(Path.Combine(cfgCompassRoot, "vrm_output", "Momo_RightBigHand.dmesh"), "Momo_RightBigHand");
+                if (srcL == null || srcR == null)
                 {
-                    Shader sh = Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
-                    if (sh != null)
-                    {
-                        cachedBigHandMat = new Material(sh);
-                        cachedBigHandMat.hideFlags = HideFlags.HideAndDontSave;
-                        string texPath = Path.Combine(cfgCompassRoot, "vrm_output", "Momo_BigHand_tex.png");
-                        if (File.Exists(texPath))
-                        {
-                            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
-                            var icType = Type.GetType("UnityEngine.ImageConversion, UnityEngine.ImageConversionModule");
-                            var loadM = icType?.GetMethod("LoadImage", new[] { typeof(Texture2D), typeof(byte[]), typeof(bool) });
-                            if (loadM != null && (bool)loadM.Invoke(null, new object[] { tex, File.ReadAllBytes(texPath), false }))
-                                cachedBigHandMat.mainTexture = tex;
-                        }
-                        cachedBigHandMat.color = new Color(0.28f, 1.0f, 0.78f, 0.76f);
-                    }
+                    bigHandLoadFailed = true;
+                    DandadanBootstrap.Log("Psychic hands disabled: Momo_*BigHand.dmesh missing or unreadable");
+                    return;
                 }
-
-                if (cachedLeftBigHandMesh != null && cachedBigHandMat != null)
-                {
-                    spawnedLeftBigHand = new GameObject("Dandadan_LeftBigHand");
-                    spawnedLeftBigHand.transform.SetParent(currAvatar.transform, false);
-                    spawnedLeftBigHand.AddComponent<MeshFilter>().sharedMesh = cachedLeftBigHandMesh;
-                    var mr = spawnedLeftBigHand.AddComponent<MeshRenderer>();
-                    mr.sharedMaterial = cachedBigHandMat;
-                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    mr.receiveShadows = false;
-                }
-                if (cachedRightBigHandMesh != null && cachedBigHandMat != null)
-                {
-                    spawnedRightBigHand = new GameObject("Dandadan_RightBigHand");
-                    spawnedRightBigHand.transform.SetParent(currAvatar.transform, false);
-                    spawnedRightBigHand.AddComponent<MeshFilter>().sharedMesh = cachedRightBigHandMesh;
-                    var mr = spawnedRightBigHand.AddComponent<MeshRenderer>();
-                    mr.sharedMaterial = cachedBigHandMat;
-                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    mr.receiveShadows = false;
-                }
+                leftBigHand = new PsychicHand(srcL, -1f);
+                rightBigHand = new PsychicHand(srcR, 1f);
+                Destroy(srcL);
+                Destroy(srcR);
             }
 
             float t = UnityEngine.Time.time;
             float smooth = bigHandShowLerp * bigHandShowLerp * (3f - 2f * bigHandShowLerp);
-            float sc = 0.56f * smooth;
-            float bobL = Mathf.Sin(t * 2.4f) * 0.045f;
-            float bobR = Mathf.Sin(t * 2.4f + 1.1f) * 0.045f;
-            if (cachedBigHandMat != null)
-            {
-                float pulse = 0.70f + 0.14f * Mathf.Sin(t * 4.2f);
-                cachedBigHandMat.color = new Color(0.24f, 1.0f, 0.78f, pulse * smooth);
-            }
-            if (spawnedLeftBigHand != null)
-            {
-                if (!spawnedLeftBigHand.activeSelf) spawnedLeftBigHand.SetActive(true);
-                spawnedLeftBigHand.transform.localPosition = new Vector3(-0.08f, 1.08f + bobL, -0.25f);
-                spawnedLeftBigHand.transform.localRotation = Quaternion.Euler(Mathf.Sin(t * 1.8f) * 5f, 180f, Mathf.Cos(t * 1.5f) * 4f);
-                spawnedLeftBigHand.transform.localScale = Vector3.one * sc;
-            }
-            if (spawnedRightBigHand != null)
-            {
-                if (!spawnedRightBigHand.activeSelf) spawnedRightBigHand.SetActive(true);
-                spawnedRightBigHand.transform.localPosition = new Vector3(0.08f, 1.08f + bobR, -0.25f);
-                spawnedRightBigHand.transform.localRotation = Quaternion.Euler(Mathf.Sin(t * 1.8f + 0.9f) * 5f, 180f, -Mathf.Cos(t * 1.5f + 0.9f) * 4f);
-                spawnedRightBigHand.transform.localScale = Vector3.one * sc;
-            }
+            PsychicHand.SetLook(cfgBigHandFill, cfgBigHandGlow, smooth, 0.88f + 0.12f * Mathf.Sin(t * 2.6f));
+            var anim = GetCurrentAvatarAnimator();
+            PlaceBigHand(leftBigHand, currAvatar, anim, HumanBodyBones.LeftUpperArm, -1f, t, smooth, cam);
+            PlaceBigHand(rightBigHand, currAvatar, anim, HumanBodyBones.RightUpperArm, 1f, t + 0.7f, smooth, cam);
+        }
+
+        // Deliberately not parented to the avatar: the avatar-wide rim/outline/opacity loops would overwrite its materials.
+        private void PlaceBigHand(PsychicHand hand, GameObject avatar, Animator anim, HumanBodyBones shoulder, float side, float t, float show, Camera cam)
+        {
+            if (!hand.Root.activeSelf) hand.Root.SetActive(true);
+            var bone = anim != null && anim.isHuman ? anim.GetBoneTransform(shoulder) : null;
+            var tr = hand.Root.transform;
+            var av = avatar.transform;
+            tr.position = bone != null ? bone.position : av.TransformPoint(new Vector3(side * 0.12f, 1.25f, 0f));
+            tr.rotation = av.rotation * Quaternion.Euler(Mathf.Sin(t * 1.3f) * 2.5f, Mathf.Sin(t * 0.9f) * 3f, side * Mathf.Sin(t * 1.7f) * 2.5f);
+            tr.localScale = Vector3.one * (av.lossyScale.y * cfgBigHandSize * Mathf.Lerp(0.55f, 1f, show));
+            hand.AimAt(cam);
         }
 
         private bool CaptureSessionState()
@@ -4645,7 +4611,8 @@ namespace DandadanMatePlugin
             // Procedural multi-joint coat lap drape for Momo Outfit 2 (smoothly bends Coat_LA..LD & RA..RD across 3 joints)
             UpdateCoatLapDrape(currAvatar, anim);
 
-            // Crisp blink hold cap (~65ms / 4 frames @ 60fps) so MateEngineX doesn't hold eyes shut too long
+            // Crisp blink hold cap (~95ms) so MateEngineX doesn't hold eyes shut too long.
+            // BlinkOverlay only clears the open eyes at >= 0.83, so start counting there or the blink is cancelled before it shows.
             if (!avatarFrozen)
             {
                 try
@@ -4655,7 +4622,7 @@ namespace DandadanMatePlugin
                     {
                         var bk = VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Blink);
                         float curBlink = proxy.GetValue(bk);
-                        if (curBlink > 0.5f)
+                        if (curBlink >= 0.83f)
                         {
                             if (!blinkSuppressUntilReset)
                             {
@@ -5416,6 +5383,10 @@ namespace DandadanMatePlugin
                     bool newAutoBH = GUILayout.Toggle(cfgAutoBigHands, " Auto on Psychic Anims");
                     if (newAutoBH != cfgAutoBigHands) { cfgAutoBigHands = newAutoBH; SaveConfig(); }
                     GUILayout.EndHorizontal();
+                    bool bhChg = DrawSlider("Hand Size", ref cfgBigHandSize, 0.5f, 1.6f, 1f);
+                    bhChg |= DrawSlider("Hand Fill", ref cfgBigHandFill, 0.05f, 0.6f, 0.22f);
+                    bhChg |= DrawSlider("Hand Glow", ref cfgBigHandGlow, 0f, 1f, 0.6f);
+                    if (bhChg) SaveConfig();
                 }
                 bool scaleLimChg = false;
                 if (DrawSlider("Min Scale", ref cfgMinAvatarScale, 0.05f, 1.5f, 0.08f))
