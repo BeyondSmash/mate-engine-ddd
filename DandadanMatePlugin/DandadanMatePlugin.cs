@@ -103,6 +103,10 @@ namespace DandadanMatePlugin
         [DllImport("user32.dll")]
         private static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll")]
         private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
         [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
@@ -179,6 +183,9 @@ namespace DandadanMatePlugin
         private string cfgCompassRoot = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame";
         private bool cfgAntiCheatGuard = true;
         private bool cfgAutoHideDuringGames = false;
+        private bool cfgAutoHideOnFullscreen = true;
+        private bool hiddenByFullscreen = false;
+        private float fullscreenCheckTimer = 0f;
         private string cfgExtraGameProcesses = "";
 
         // Rim Light settings (VRM MToon shader)
@@ -472,6 +479,7 @@ namespace DandadanMatePlugin
                         case "CompassRoot": if (!string.IsNullOrEmpty(v)) cfgCompassRoot = v; break;
                         case "AntiCheatGuard": bool.TryParse(v, out cfgAntiCheatGuard); break;
                         case "AutoHideDuringGames": bool.TryParse(v, out cfgAutoHideDuringGames); break;
+                        case "AutoHideOnFullscreen": bool.TryParse(v, out cfgAutoHideOnFullscreen); break;
                         case "ExtraGameProcesses": cfgExtraGameProcesses = v; break;
                         case "MuteStartupSound": bool.TryParse(v, out cfgMuteStartupSound); break;
                         case "DisableStartupPitchVar": bool.TryParse(v, out cfgDisableStartupPitchVar); break;
@@ -655,6 +663,7 @@ namespace DandadanMatePlugin
                     $"CompassRoot={cfgCompassRoot}",
                     $"AntiCheatGuard={cfgAntiCheatGuard}",
                     $"AutoHideDuringGames={cfgAutoHideDuringGames}",
+                    $"AutoHideOnFullscreen={cfgAutoHideOnFullscreen}",
                     $"ExtraGameProcesses={cfgExtraGameProcesses}",
                     $"MuteStartupSound={cfgMuteStartupSound}",
                     $"DisableStartupPitchVar={cfgDisableStartupPitchVar}",
@@ -1916,6 +1925,45 @@ namespace DandadanMatePlugin
             return clean;
         }
 
+        private bool IsFullscreenOnSameMonitor()
+        {
+            try
+            {
+                IntPtr unityHwnd = GetUnityHwnd();
+                IntPtr fg = GetForegroundWindow();
+                if (unityHwnd == IntPtr.Zero || fg == IntPtr.Zero || fg == unityHwnd) return false;
+                if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+                // Ignore Windows desktop shell / taskbar / lock screen windows
+                var sb = new System.Text.StringBuilder(64);
+                if (GetClassName(fg, sb, sb.Capacity) > 0)
+                {
+                    string cls = sb.ToString();
+                    if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" ||
+                        cls == "Shell_SecondaryTrayWnd" || cls == "Windows.UI.Core.CoreWindow")
+                        return false;
+                }
+
+                // Only trigger if the fullscreen window is on the SAME monitor as MateEngineX
+                IntPtr hMonUnity = MonitorFromWindow(unityHwnd, 2);
+                IntPtr hMonFg = MonitorFromWindow(fg, 2);
+                if (hMonUnity == IntPtr.Zero || hMonFg != hMonUnity) return false;
+
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (!GetMonitorInfo(hMonFg, ref mi)) return false;
+                if (!GetWindowRect(fg, out RECT fgr)) return false;
+
+                // True fullscreen covers the entire monitor rect (including over the taskbar),
+                // whereas a normal maximized window stops at rcWork (above the taskbar).
+                bool coversFullMon = fgr.Left <= mi.rcMonitor.Left + 4 &&
+                                     fgr.Top <= mi.rcMonitor.Top + 4 &&
+                                     fgr.Right >= mi.rcMonitor.Right - 4 &&
+                                     fgr.Bottom >= mi.rcMonitor.Bottom - 4;
+                return coversFullMon;
+            }
+            catch { return false; }
+        }
+
         private bool GetCurrentMonitorInfoEx(out RECT monRect, out RECT workRect, out int monIndex)
         {
             monRect = new RECT();
@@ -2748,6 +2796,35 @@ namespace DandadanMatePlugin
                 UnlockAvatarScaleLimits();
                 CheckAutoHusbandoFromSettings();
                 if (avatarHidden) SetRenderersEnabled(currAvatar, false);
+            }
+
+            // Auto-hide when a browser video (YouTube/Twitch/etc.) or app goes true fullscreen on the SAME monitor
+            fullscreenCheckTimer -= Time.deltaTime;
+            if (fullscreenCheckTimer <= 0f)
+            {
+                fullscreenCheckTimer = 0.35f;
+                bool fsNow = cfgAutoHideOnFullscreen && IsFullscreenOnSameMonitor();
+                if (fsNow && !hiddenByFullscreen)
+                {
+                    hiddenByFullscreen = true;
+                    if (!avatarHidden)
+                    {
+                        var avFs = GetCurrentAvatarObject();
+                        if (avFs != null) SetRenderersEnabled(avFs, false);
+                        if (tandemInstance != null && tandemInstance.Root != null) SetRenderersEnabled(tandemInstance.Root, false);
+                        if (taskbarDepthQuad != null && taskbarDepthQuad.activeSelf) taskbarDepthQuad.SetActive(false);
+                    }
+                }
+                else if (!fsNow && hiddenByFullscreen)
+                {
+                    hiddenByFullscreen = false;
+                    if (!avatarHidden)
+                    {
+                        var avFs = GetCurrentAvatarObject();
+                        if (avFs != null) SetRenderersEnabled(avFs, true);
+                        if (tandemInstance != null && tandemInstance.Root != null) SetRenderersEnabled(tandemInstance.Root, true);
+                    }
+                }
             }
 
             // Keep menu stationary on desktop even when Unity OS window moves with the avatar
@@ -3770,7 +3847,7 @@ namespace DandadanMatePlugin
 
         private void DrawSpeechBubble()
         {
-            if (!cfgShowSpeechBubble || speechBubbleTimer <= 0f || string.IsNullOrEmpty(activeSpeechText) || avatarHidden)
+            if (!cfgShowSpeechBubble || speechBubbleTimer <= 0f || string.IsNullOrEmpty(activeSpeechText) || avatarHidden || hiddenByFullscreen)
                 return;
             var currAvatar = GetCurrentAvatarObject();
             var cam = Camera.main;
@@ -4085,6 +4162,8 @@ namespace DandadanMatePlugin
                 if (newAC != cfgAntiCheatGuard) { cfgAntiCheatGuard = newAC; SaveConfig(); }
                 bool newAH = GUILayout.Toggle(cfgAutoHideDuringGames, " Also Auto-Hide During Games");
                 if (newAH != cfgAutoHideDuringGames) { cfgAutoHideDuringGames = newAH; SaveConfig(); }
+                bool newFs = GUILayout.Toggle(cfgAutoHideOnFullscreen, " Auto-Hide on Fullscreen Video/App (same monitor)");
+                if (newFs != cfgAutoHideOnFullscreen) { cfgAutoHideOnFullscreen = newFs; SaveConfig(); }
                 if (!string.IsNullOrEmpty(activeDetectedGame))
                     GUILayout.Label($"<color=#FDA4AF>  Active game/AC detected: {activeDetectedGame}</color>");
                 GUILayout.EndVertical();
