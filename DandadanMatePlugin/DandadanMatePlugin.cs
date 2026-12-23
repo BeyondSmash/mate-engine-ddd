@@ -194,6 +194,14 @@ namespace DandadanMatePlugin
         private float cfgRimReach = 0.15f;
         private float cfgRimSharpness = 4.0f;
         // Dynamic Ambient Occlusion (PostProcessing SAO — works with Ultra MSAA!)
+        private bool cfgEnableBakedAO = true;
+        private float cfgBakedAOStrength = 0.55f;
+        private readonly Dictionary<Texture2D, Color32[]> origBakedBaseTextures = new Dictionary<Texture2D, Color32[]>();
+        private readonly Dictionary<Texture2D, Texture2D> compositeAOTextures = new Dictionary<Texture2D, Texture2D>();
+        private readonly Dictionary<string, byte[]> cachedAOMapBytes = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        private string lastAppliedAOModelKey = "";
+        private int lastAppliedAOAvatarId = 0;
+
         private bool cfgEnableDynamicAO = false;
         private int cfgAOMode = 1; // 1 = SAO (MSAA-compatible, default!), 0 = MSVO (non-MSAA only)
         private float cfgAOIntensity = 1.8f;
@@ -429,6 +437,7 @@ namespace DandadanMatePlugin
             ApplyRimLight();
             ApplyGlassesShaderFix();
             ApplyOpacity();
+            ApplyBakedAO(true);
             ApplyAudioSettings();
             UnlockAvatarScaleLimits();
             if (!cfgMuteStartupSound)
@@ -528,6 +537,8 @@ namespace DandadanMatePlugin
                         case "RimR": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimR); break;
                         case "RimG": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimG); break;
                         case "RimB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimB); break;
+                        case "EnableBakedAO": bool.TryParse(v, out cfgEnableBakedAO); break;
+                        case "BakedAOStrength": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBakedAOStrength); break;
                         case "EnableDynamicAO": bool.TryParse(v, out cfgEnableDynamicAO); break;
                         case "AOMode": int.TryParse(v, out cfgAOMode); break;
                         case "AOIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOIntensity); break;
@@ -718,6 +729,8 @@ namespace DandadanMatePlugin
                     $"RimR={cfgRimR.ToString(CultureInfo.InvariantCulture)}",
                     $"RimG={cfgRimG.ToString(CultureInfo.InvariantCulture)}",
                     $"RimB={cfgRimB.ToString(CultureInfo.InvariantCulture)}",
+                    $"EnableBakedAO={cfgEnableBakedAO}",
+                    $"BakedAOStrength={cfgBakedAOStrength.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableDynamicAO={cfgEnableDynamicAO}",
                     $"AOMode={cfgAOMode}",
                     $"AOIntensity={cfgAOIntensity.ToString(CultureInfo.InvariantCulture)}",
@@ -1729,6 +1742,186 @@ namespace DandadanMatePlugin
                 customColorGrading.satVsSatCurve.Override(new Spline(curve, 0.5f, false, new Vector2(0f, 1f)));
             }
             ApplyAmbientOcclusion();
+        }
+
+        private static Color32[] ReadTexturePixelsSafe(Texture2D src)
+        {
+            if (src == null) return null;
+            try
+            {
+                if (src.isReadable) return src.GetPixels32();
+            }
+            catch { }
+            RenderTexture rt = null;
+            RenderTexture prev = RenderTexture.active;
+            Texture2D tmp = null;
+            try
+            {
+                rt = RenderTexture.GetTemporary(src.width, src.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                Graphics.Blit(src, rt);
+                RenderTexture.active = rt;
+                tmp = new Texture2D(src.width, src.height, TextureFormat.RGBA32, false, false);
+                tmp.ReadPixels(new Rect(0, 0, src.width, src.height), 0, 0);
+                tmp.Apply(false, false);
+                return tmp.GetPixels32();
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                if (rt != null) RenderTexture.ReleaseTemporary(rt);
+                if (tmp != null) Destroy(tmp);
+            }
+        }
+
+        private readonly Dictionary<Material, Texture2D> origMatMainTex = new Dictionary<Material, Texture2D>();
+
+        private void ApplyBakedAO(bool force = false)
+        {
+            try
+            {
+                var currAvatar = GetCurrentAvatarObject();
+                if (currAvatar == null) return;
+                string mk = GetActiveModelKey();
+                int avId = currAvatar.GetInstanceID();
+                if (!force && avId == lastAppliedAOAvatarId && string.Equals(mk, lastAppliedAOModelKey, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                lastAppliedAOAvatarId = avId;
+                lastAppliedAOModelKey = mk;
+
+                var renderers = currAvatar.GetComponentsInChildren<Renderer>(true);
+                if (renderers == null || renderers.Length == 0) return;
+
+                if (!cfgEnableBakedAO || cfgBakedAOStrength <= 0.001f)
+                {
+                    // Restore original untouched textures immediately
+                    foreach (var r in renderers)
+                    {
+                        if (r == null) continue;
+                        var mats = r.sharedMaterials;
+                        for (int i = 0; i < mats.Length; i++)
+                        {
+                            var m = mats[i];
+                            if (m != null && origMatMainTex.TryGetValue(m, out var origTex) && origTex != null)
+                            {
+                                if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", origTex);
+                                if (m.HasProperty("_ShadeTexture")) m.SetTexture("_ShadeTexture", origTex);
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                // Locate baked AO map for this model
+                string aoPath = Path.Combine(cfgCompassRoot, "vrm_output", "ao_maps", mk + "_ao.png");
+                if (!File.Exists(aoPath))
+                {
+                    DandadanBootstrap.Log($"BakedAO: map not found for {mk} at {aoPath}");
+                    return;
+                }
+
+                if (!cachedAOMapBytes.TryGetValue(aoPath, out byte[] aoPngBytes))
+                {
+                    aoPngBytes = File.ReadAllBytes(aoPath);
+                    cachedAOMapBytes[aoPath] = aoPngBytes;
+                }
+
+                Texture2D aoTex = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+                var icType = Type.GetType("UnityEngine.ImageConversion, UnityEngine.ImageConversionModule");
+                var loadM = icType?.GetMethod("LoadImage", new[] { typeof(Texture2D), typeof(byte[]), typeof(bool) });
+                if (loadM == null || !(bool)loadM.Invoke(null, new object[] { aoTex, aoPngBytes, false }))
+                {
+                    Destroy(aoTex);
+                    return;
+                }
+                int aoW = aoTex.width, aoH = aoTex.height;
+                Color32[] aoPixels = aoTex.GetPixels32();
+                Destroy(aoTex);
+
+                float strength = Mathf.Clamp01(cfgBakedAOStrength);
+                // Soft warm-violet anime shadow tint
+                const float tintR = 0.82f, tintG = 0.72f, tintB = 0.84f;
+                float floorR = (1f - strength) * tintR;
+                float floorG = (1f - strength) * tintG;
+                float floorB = (1f - strength) * tintB;
+
+                var perTexComposite = new Dictionary<Texture2D, Texture2D>();
+                int appliedCount = 0;
+
+                foreach (var r in renderers)
+                {
+                    if (r == null || IsShadowMesh(r)) continue;
+                    var mats = r.sharedMaterials;
+                    for (int i = 0; i < mats.Length; i++)
+                    {
+                        var m = mats[i];
+                        if (m == null || !m.HasProperty("_MainTex")) continue;
+                        // Skip eyes/mouth/blink materials so facial expressions stay 100% crisp
+                        string mn = m.name.ToLowerInvariant();
+                        if (mn.Contains("eye") || mn.Contains("mouth") || mn.Contains("blink") || mn.Contains("glass")) continue;
+
+                        if (!origMatMainTex.TryGetValue(m, out Texture2D baseTex) || baseTex == null)
+                        {
+                            baseTex = m.GetTexture("_MainTex") as Texture2D;
+                            if (baseTex == null) continue;
+                            origMatMainTex[m] = baseTex;
+                        }
+
+                        if (!perTexComposite.TryGetValue(baseTex, out Texture2D compTex))
+                        {
+                            if (!origBakedBaseTextures.TryGetValue(baseTex, out Color32[] srcPx) || srcPx == null)
+                            {
+                                srcPx = ReadTexturePixelsSafe(baseTex);
+                                if (srcPx == null || srcPx.Length == 0) continue;
+                                origBakedBaseTextures[baseTex] = srcPx;
+                            }
+
+                            int bw = baseTex.width, bh = baseTex.height;
+                            if (!compositeAOTextures.TryGetValue(baseTex, out compTex) || compTex == null || compTex.width != bw || compTex.height != bh)
+                            {
+                                if (compTex != null) Destroy(compTex);
+                                compTex = new Texture2D(bw, bh, TextureFormat.RGBA32, true, false);
+                                compTex.name = baseTex.name + "_BakedAO";
+                                compTex.wrapMode = baseTex.wrapMode;
+                                compTex.filterMode = baseTex.filterMode;
+                                compositeAOTextures[baseTex] = compTex;
+                            }
+
+                            Color32[] dstPx = new Color32[srcPx.Length];
+                            bool sameSize = (bw == aoW && bh == aoH);
+                            for (int y = 0; y < bh; y++)
+                            {
+                                int ay = sameSize ? y : (y * aoH / bh);
+                                int rowB = y * bw;
+                                int rowA = ay * aoW;
+                                for (int x = 0; x < bw; x++)
+                                {
+                                    int ax = sameSize ? x : (x * aoW / bw);
+                                    float ao = aoPixels[rowA + ax].r * (1f / 255f);
+                                    float fR = floorR + (1f - floorR) * ao;
+                                    float fG = floorG + (1f - floorG) * ao;
+                                    float fB = floorB + (1f - floorB) * ao;
+                                    Color32 s = srcPx[rowB + x];
+                                    dstPx[rowB + x] = new Color32(
+                                        (byte)Mathf.Clamp((int)(s.r * fR + 0.5f), 0, 255),
+                                        (byte)Mathf.Clamp((int)(s.g * fG + 0.5f), 0, 255),
+                                        (byte)Mathf.Clamp((int)(s.b * fB + 0.5f), 0, 255),
+                                        s.a);
+                                }
+                            }
+                            compTex.SetPixels32(dstPx);
+                            compTex.Apply(true, false);
+                            perTexComposite[baseTex] = compTex;
+                        }
+
+                        m.SetTexture("_MainTex", compTex);
+                        if (m.HasProperty("_ShadeTexture")) m.SetTexture("_ShadeTexture", compTex);
+                        appliedCount++;
+                    }
+                }
+                DandadanBootstrap.Log($"BakedAO: applied to {appliedCount} mat(s) on {mk} (strength={strength:F2})");
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"ApplyBakedAO error: {ex.Message}"); }
         }
 
         private void ApplyAmbientOcclusion()
@@ -2936,6 +3129,7 @@ namespace DandadanMatePlugin
                 ApplyRimLight();
                 ApplyGlassesShaderFix();
                 ApplyOpacity();
+                ApplyBakedAO();
                 UnlockAvatarScaleLimits();
                 CheckAutoHusbandoFromSettings();
                 if (avatarHidden) SetRenderersEnabled(currAvatar, false);
@@ -4423,6 +4617,21 @@ namespace DandadanMatePlugin
                     sliderTextBufs.Clear();
                     ApplyRimLight();
                     SaveConfig();
+                }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("BAKED CREASE AO", "#A5B4FC");
+                bool newBakedAO = GUILayout.Toggle(cfgEnableBakedAO, " Enable Baked Crease AO (instant, Ultra AA safe)");
+                if (newBakedAO != cfgEnableBakedAO) { cfgEnableBakedAO = newBakedAO; ApplyBakedAO(true); SaveConfig(); }
+                if (cfgEnableBakedAO)
+                {
+                    if (DrawSlider("AO Strength", ref cfgBakedAOStrength, 0f, 1f, 0.55f))
+                    {
+                        ApplyBakedAO(true);
+                        SaveConfig();
+                    }
                 }
                 GUILayout.EndVertical();
 
