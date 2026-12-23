@@ -3095,12 +3095,11 @@ namespace DandadanMatePlugin
             var wh = FindFirstObjectByType<AvatarWindowHandler>();
             bool whActive = wh != null && GetField(wh, "wasSitting") is bool ws && ws;
             float curSc = currAvatar.transform.localScale.y;
-            // While sitting, shift Camera.main upward gently (capped at +0.32) so her head/limbs don't clip the top
-            // AND the bottom of the 1024px Unity window never lifts above the taskbar.
-            // While standing, shift Camera.main slightly DOWN (up to -0.12) at higher scales so forward-pointing toes/shoes NEVER clip the bottom!
+            // While sitting, shift Camera.main upward with scale (up to +0.65) so her head/limbs never clip the top,
+            // while keeping standing at 0f (use MateEngineX's Big window size for full-height large standing scales).
             float headroomDeltaY = whActive
-                ? Mathf.Clamp((curSc - 0.85f) * 0.45f, 0f, 0.32f)
-                : -Mathf.Clamp((curSc - 0.85f) * 0.14f, 0f, 0.12f);
+                ? Mathf.Clamp((curSc - 0.85f) * 0.65f, 0f, 0.65f)
+                : 0f;
             Vector3 cp = mainCam.transform.position;
             float targetCamY = origCamPosY + headroomDeltaY;
             if (Mathf.Abs(cp.y - targetCamY) > 0.0005f)
