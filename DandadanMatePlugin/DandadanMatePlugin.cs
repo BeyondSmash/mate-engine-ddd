@@ -3110,8 +3110,33 @@ namespace DandadanMatePlugin
             float targetCamY = origCamPosY + headroomDeltaY;
             if (Mathf.Abs(cp.y - targetCamY) > 0.0005f)
             {
+                // Measure exact pixel shift of avatar's base (feet/root) before & after moving camera Y
+                Vector3 baseBefore = mainCam.WorldToScreenPoint(currAvatar.transform.position);
                 cp.y = targetCamY;
                 mainCam.transform.position = cp;
+                Vector3 baseAfter = mainCam.WorldToScreenPoint(currAvatar.transform.position);
+
+                // If AvatarWindowHandler is NOT actively moving the OS window (wasSitting == false),
+                // shift the OS window vertically by the exact inverse pixel delta so the avatar's BASE
+                // stays 100% glued to the exact same desktop pixel (scaling cleanly upward from base, zero top cutoff)!
+                var wh = FindFirstObjectByType<AvatarWindowHandler>();
+                bool whActive = wh != null && GetField(wh, "wasSitting") is bool ws && ws;
+                if (!whActive)
+                {
+                    IntPtr hwnd = GetUnityHwnd();
+                    if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
+                    {
+                        int winW = wr.Right - wr.Left;
+                        int winH = wr.Bottom - wr.Top;
+                        float dpiY = (float)Screen.height / Mathf.Max(1, winH);
+                        // Unity screen Y increases upward; Windows desktop Y increases downward.
+                        // When cam moves UP, baseAfter.y < baseBefore.y (avatar moved DOWN in window),
+                        // so we move OS window UP (negative dWinY) by the exact same pixels!
+                        int dWinY = Mathf.RoundToInt((baseAfter.y - baseBefore.y) / Mathf.Max(0.1f, dpiY));
+                        if (dWinY != 0)
+                            MoveWindow(hwnd, wr.Left, wr.Top + dWinY, winW, winH, true);
+                    }
+                }
             }
         }
 
