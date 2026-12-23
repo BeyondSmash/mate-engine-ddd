@@ -1999,11 +1999,10 @@ namespace DandadanMatePlugin
             float curSc = av.transform.localScale.y;
             float refSc = 0.80f; // baseline calibration scale
             string up = sitClipKey.ToUpperInvariant();
-            // Lying poses have their contact base (elbows/belly) ~0.55m below Hips (0.876);
-            // seated poses have their contact base (butt/thighs) ~0.26m below Hips.
-            // Compensating proportionally to (curSc - refSc) makes the avatar scale UPWARD from the taskbar base instead of from Hips!
-            float factor = (up.Contains("LAY") || up.Contains("SIT_06")) ? 0.55f : 0.26f;
-            return (curSc - refSc) * factor;
+            // In MateEngineX, NEGATIVE windowSitYOffset moves the avatar UP (smaller winY) and POSITIVE moves DOWN.
+            // Subtracting (curSc - refSc) * factor lifts her hips as she grows so she scales UPWARD from the taskbar base!
+            float factor = (up.Contains("LAY") || up.Contains("SIT_06")) ? 0.45f : 0.22f;
+            return -(curSc - refSc) * factor;
         }
 
         private float GetSavedSitYOffset(string sitClipKey)
