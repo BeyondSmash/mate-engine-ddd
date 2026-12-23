@@ -225,6 +225,7 @@ namespace DandadanMatePlugin
         private float cfgRimB = 1.0f;
         private float cfgModelOpacity = 1.0f;
         private bool cfgHoverGhostOutline = false;
+        private float cfgHoverGhostStroke = 0.22f;
         private bool cfgClickPassthrough = false;
         private bool hoverGhostActive = false;
         private bool isHoveringAvatarNow = false;
@@ -233,6 +234,7 @@ namespace DandadanMatePlugin
         private float passthroughToastTimer = 0f;
         private string passthroughToastText = "";
         private readonly Dictionary<Renderer, Material[]> savedGhostOrigMats = new Dictionary<Renderer, Material[]>();
+        private readonly List<Renderer> hiddenGhostBlinkRenderers = new List<Renderer>();
         private readonly List<GameObject> ghostOutlineClones = new List<GameObject>();
         private int ghostCloneAvatarId = 0;
         private Material ghostDepthOnlyMat;
@@ -413,6 +415,7 @@ namespace DandadanMatePlugin
         private float cfgBigHandSize = 1f;     // overall size
         private float cfgBigHandFill = 0.22f;  // see-through centre opacity
         private float cfgBigHandGlow = 0.6f;   // halo strength
+        private float cfgBigHandRim = 0.75f;   // inner Fresnel rim intensity
         private PsychicHand leftBigHand;
         private PsychicHand rightBigHand;
         private bool bigHandLoadFailed = false;
@@ -608,12 +611,14 @@ namespace DandadanMatePlugin
                         case "AOB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOB); break;
                         case "ModelOpacity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelOpacity); break;
                         case "HoverGhostOutline": bool.TryParse(v, out cfgHoverGhostOutline); break;
+                        case "HoverGhostStroke": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgHoverGhostStroke); break;
                         case "ClickPassthrough": bool.TryParse(v, out cfgClickPassthrough); break;
                         case "ShowBigHands": bool.TryParse(v, out cfgShowBigHands); break;
                         case "AutoBigHands": bool.TryParse(v, out cfgAutoBigHands); break;
                         case "BigHandSize": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandSize); break;
                         case "BigHandFill": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandFill); break;
                         case "BigHandGlow": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandGlow); break;
+                        case "BigHandRim": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandRim); break;
                         case "CoatLapLift": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCoatLapLift); break;
                         case "MinAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMinAvatarScale); break;
                         case "MaxAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMaxAvatarScale); break;
@@ -860,12 +865,14 @@ namespace DandadanMatePlugin
                     $"AOB={cfgAOB.ToString(CultureInfo.InvariantCulture)}",
                     $"ModelOpacity={cfgModelOpacity.ToString(CultureInfo.InvariantCulture)}",
                     $"HoverGhostOutline={cfgHoverGhostOutline}",
+                    $"HoverGhostStroke={cfgHoverGhostStroke.ToString(CultureInfo.InvariantCulture)}",
                     $"ClickPassthrough={cfgClickPassthrough}",
                     $"ShowBigHands={cfgShowBigHands}",
                     $"AutoBigHands={cfgAutoBigHands}",
                     $"BigHandSize={cfgBigHandSize.ToString(CultureInfo.InvariantCulture)}",
                     $"BigHandFill={cfgBigHandFill.ToString(CultureInfo.InvariantCulture)}",
                     $"BigHandGlow={cfgBigHandGlow.ToString(CultureInfo.InvariantCulture)}",
+                    $"BigHandRim={cfgBigHandRim.ToString(CultureInfo.InvariantCulture)}",
                     $"CoatLapLift={cfgCoatLapLift.ToString(CultureInfo.InvariantCulture)}",
                     $"MinAvatarScale={cfgMinAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"MaxAvatarScale={cfgMaxAvatarScale.ToString(CultureInfo.InvariantCulture)}",
@@ -3036,7 +3043,7 @@ namespace DandadanMatePlugin
 
             float t = UnityEngine.Time.time;
             float smooth = bigHandShowLerp * bigHandShowLerp * (3f - 2f * bigHandShowLerp);
-            PsychicHand.SetLook(cfgBigHandFill, cfgBigHandGlow, smooth, 0.88f + 0.12f * Mathf.Sin(t * 2.6f));
+            PsychicHand.SetLook(cfgBigHandFill, cfgBigHandGlow, cfgBigHandRim, smooth, 0.88f + 0.12f * Mathf.Sin(t * 2.6f));
             var anim = GetCurrentAvatarAnimator();
             PlaceBigHand(leftBigHand, currAvatar, anim, HumanBodyBones.LeftUpperArm, -1f, t, smooth, cam);
             PlaceBigHand(rightBigHand, currAvatar, anim, HumanBodyBones.RightUpperArm, 1f, t + 0.7f, smooth, cam);
@@ -5213,7 +5220,7 @@ namespace DandadanMatePlugin
                     ghostWhiteOutlineMat.SetColor("_ShadeColor", Color.white);
                     ghostWhiteOutlineMat.SetColor("_EmissionColor", Color.white);
                     ghostWhiteOutlineMat.SetFloat("_OutlineWidthMode", 2f); // ScreenCoordinates
-                    ghostWhiteOutlineMat.SetFloat("_OutlineWidth", 0.55f);
+                    ghostWhiteOutlineMat.SetFloat("_OutlineWidth", Mathf.Clamp(cfgHoverGhostStroke, 0.05f, 1.0f));
                     ghostWhiteOutlineMat.SetFloat("_OutlineColorMode", 0f); // FixedColor
                     ghostWhiteOutlineMat.SetColor("_OutlineColor", Color.white);
                     ghostWhiteOutlineMat.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
@@ -5244,6 +5251,9 @@ namespace DandadanMatePlugin
                         kv.Key.sharedMaterials = kv.Value;
                 }
                 savedGhostOrigMats.Clear();
+                for (int i = 0; i < hiddenGhostBlinkRenderers.Count; i++)
+                    if (hiddenGhostBlinkRenderers[i] != null) hiddenGhostBlinkRenderers[i].enabled = true;
+                hiddenGhostBlinkRenderers.Clear();
                 for (int i = 0; i < ghostOutlineClones.Count; i++)
                     if (ghostOutlineClones[i] != null) ghostOutlineClones[i].SetActive(false);
                 return;
@@ -5252,6 +5262,7 @@ namespace DandadanMatePlugin
             if (currAvatar == null) return;
             EnsureGhostOutlineMaterials();
             if (ghostDepthOnlyMat == null || ghostWhiteOutlineMat == null) return;
+            ghostWhiteOutlineMat.SetFloat("_OutlineWidth", Mathf.Clamp(cfgHoverGhostStroke, 0.05f, 1.0f));
 
             int avId = currAvatar.GetInstanceID();
             bool needBuildClones = (ghostCloneAvatarId != avId || ghostOutlineClones.Count == 0);
@@ -5266,7 +5277,13 @@ namespace DandadanMatePlugin
             {
                 if (r == null || !r.enabled || IsShadowMesh(r)) continue;
                 string rn = r.gameObject.name.ToLowerInvariant();
-                if (rn.Contains("blink") || rn.Contains("ghostoutline")) continue;
+                if (rn.Contains("ghostoutline")) continue;
+                if (rn.Contains("blink"))
+                {
+                    r.enabled = false;
+                    hiddenGhostBlinkRenderers.Add(r);
+                    continue;
+                }
                 var orig = r.sharedMaterials;
                 if (orig == null || orig.Length == 0) continue;
 
@@ -5361,20 +5378,19 @@ namespace DandadanMatePlugin
             }
             prevMButtonDown = mDown;
 
-            // Enforce Win32 WS_EX_TRANSPARENT when Click Passthrough is enabled (keep Ctrl+Alt+M menu clickable!)
+            // Enforce Win32 WS_EX_TRANSPARENT only when Click Passthrough is enabled (NEVER add WS_EX_LAYERED, which breaks DWM hit-testing!)
             if (hwnd != IntPtr.Zero)
             {
                 bool wantTransparent = cfgClickPassthrough && !overMenu;
+                long ex = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
                 if (wantTransparent)
                 {
-                    long ex = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
                     if ((ex & WS_EX_TRANSPARENT) == 0)
-                        SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_LAYERED | WS_EX_TRANSPARENT));
+                        SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_TRANSPARENT));
                     appliedPassthroughExStyle = true;
                 }
-                else if (appliedPassthroughExStyle)
+                else if (appliedPassthroughExStyle || (!cfgClickPassthrough && (overAvatar || overMenu) && (ex & WS_EX_TRANSPARENT) != 0))
                 {
-                    long ex = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
                     if ((ex & WS_EX_TRANSPARENT) != 0)
                         SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(ex & ~WS_EX_TRANSPARENT));
                     appliedPassthroughExStyle = false;
@@ -5481,6 +5497,15 @@ namespace DandadanMatePlugin
                     if (!cfgHoverGhostOutline && hoverGhostActive) SetHoverGhostMaterials(GetCurrentAvatarObject(), false);
                     SaveConfig();
                 }
+                if (cfgHoverGhostOutline)
+                {
+                    if (DrawSlider("Ghost Stroke", ref cfgHoverGhostStroke, 0.05f, 1.0f, 0.22f))
+                    {
+                        if (ghostWhiteOutlineMat != null)
+                            ghostWhiteOutlineMat.SetFloat("_OutlineWidth", Mathf.Clamp(cfgHoverGhostStroke, 0.05f, 1.0f));
+                        SaveConfig();
+                    }
+                }
                 bool newPass = GUILayout.Toggle(cfgClickPassthrough, " Click Passthrough (MMB on avatar toggles)");
                 if (newPass != cfgClickPassthrough)
                 {
@@ -5500,6 +5525,7 @@ namespace DandadanMatePlugin
                     bool bhChg = DrawSlider("Hand Size", ref cfgBigHandSize, 0.5f, 1.6f, 1f);
                     bhChg |= DrawSlider("Hand Fill", ref cfgBigHandFill, 0.05f, 0.6f, 0.22f);
                     bhChg |= DrawSlider("Hand Glow", ref cfgBigHandGlow, 0f, 1f, 0.6f);
+                    bhChg |= DrawSlider("Hand Rim", ref cfgBigHandRim, 0f, 1.5f, 0.75f);
                     if (bhChg) SaveConfig();
                 }
                 bool scaleLimChg = false;

@@ -24,6 +24,7 @@ namespace DandadanMatePlugin
         private static Material depthMat, glassMat, haloMat, creaseMat;
         private static Texture2D glassTex;
         private static float glassTexFill = -1f;
+        private static float glassTexRim = -1f;
 
         public readonly GameObject Root;
         private readonly Mesh bodyMesh, haloMesh, creaseMesh;
@@ -70,14 +71,15 @@ namespace DandadanMatePlugin
             AddLayer("Crease", creaseMesh, creaseMat);
         }
 
-        /// <summary>Shared look for both hands. fill = centre opacity, glow = halo strength, show = 0..1 appear fade.</summary>
-        public static void SetLook(float fill, float glow, float show, float pulse)
+        /// <summary>Shared look for both hands. fill = centre opacity, glow = halo strength, rim = inner rim intensity, show = 0..1 appear fade.</summary>
+        public static void SetLook(float fill, float glow, float rim, float show, float pulse)
         {
             if (glassMat == null) return;
-            if (Mathf.Abs(fill - glassTexFill) > 0.001f)
+            if (Mathf.Abs(fill - glassTexFill) > 0.001f || Mathf.Abs(rim - glassTexRim) > 0.001f)
             {
                 glassTexFill = fill;
-                FillGlassTexture(glassTex, fill);
+                glassTexRim = rim;
+                FillGlassTexture(glassTex, fill, rim);
             }
             glassMat.color = new Color(1f, 1f, 1f, show);
             creaseMat.color = new Color(1f, 1f, 1f, show * 0.6f);
@@ -266,9 +268,10 @@ namespace DandadanMatePlugin
 
         private static float Step(float a, float b, float x) { return Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((x - a) / (b - a))); }
 
-        private static void FillGlassTexture(Texture2D tex, float fill)
+        private static void FillGlassTexture(Texture2D tex, float fill, float rimIntensity)
         {
             int s = tex.width;
+            float ri = Mathf.Clamp(rimIntensity, 0f, 1.5f);
             var px = new Color[s * s];
             for (int y = 0; y < s; y++)
                 for (int x = 0; x < s; x++)
@@ -276,13 +279,13 @@ namespace DandadanMatePlugin
                     float dx = (x + 0.5f) / s * 2f - 1f, dy = (y + 0.5f) / s * 2f - 1f;
                     float r = Mathf.Sqrt(dx * dx + dy * dy);
                     // Inner rim rises to luminous Mint/RimPeak then blends directly into the outer halo's Mint colour at the edge
-                    float soft = Step(0.32f, 0.86f, r);
-                    float rim = Step(0.72f, 0.90f, r);
+                    float soft = Step(0.32f, 0.86f, r) * Mathf.Clamp01(ri);
+                    float rim = Step(0.72f, 0.90f, r) * Mathf.Clamp01(ri);
                     float outerEdge = Step(0.90f, 0.98f, r);
                     Color c = Color.Lerp(Color.Lerp(Deep, Mint, soft), RimPeak, rim);
                     c = Color.Lerp(c, Mint, outerEdge);
-                    c.a = Mathf.Lerp(fill, fill + (1f - fill) * 0.58f, soft);
-                    c.a = Mathf.Lerp(c.a, 0.96f, rim);
+                    float softAlpha = Mathf.Lerp(fill, fill + (1f - fill) * Mathf.Clamp01(0.58f * ri), soft);
+                    c.a = Mathf.Clamp01(Mathf.Lerp(softAlpha, Mathf.Clamp01(0.96f * ri), rim));
                     px[y * s + x] = c;
                 }
             tex.SetPixels(px);
