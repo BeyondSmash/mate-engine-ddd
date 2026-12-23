@@ -3149,6 +3149,26 @@ namespace DandadanMatePlugin
 
             var anim = GetCurrentAvatarAnimator();
 
+            // If a restored/held Sit PlayableGraph is active and the user grabs/drags the avatar away,
+            // automatically release the PlayableGraph so MateEngineX transitions cleanly to dragging/standing!
+            if (mainGraphActive && anim != null && !string.IsNullOrEmpty(manualAnimClipName) &&
+                (manualAnimClipName.IndexOf("sit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 manualAnimClipName.IndexOf("lay", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                bool userDragging = false;
+                var ctrlDrag = FindFirstObjectByType<AvatarAnimatorController>();
+                if (ctrlDrag != null && GetField(ctrlDrag, "isDraggingParam") is int dragHash && anim.GetBool(dragHash))
+                    userDragging = true;
+                if (!userDragging)
+                {
+                    var whDrag = FindFirstObjectByType<AvatarWindowHandler>();
+                    if (whDrag != null && GetField(whDrag, "wasDragging") is bool wd && wd)
+                        userDragging = true;
+                }
+                if (userDragging)
+                    StopMainCustomAnim(true);
+            }
+
             // Auto-skip excluded animations if MateEngine's Animator enters one automatically
             if (!mainGraphActive && ActiveExcludedAnims.Count > 0 && anim != null)
             {
