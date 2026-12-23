@@ -3331,27 +3331,6 @@ namespace DandadanMatePlugin
             // Let 2 frames run so LateUpdate (coat drape, pose limits, camera FOV) settles before revealing
             yield return null;
             yield return null;
-            // Final taskbar-top alignment for sitting pose (using fixed seat-contact formula with poseOff)
-            if (cfgSavedWasSitting)
-            {
-                try
-                {
-                    var avSit = GetCurrentAvatarObject();
-                    var animSit = GetCurrentAvatarAnimator();
-                    IntPtr hwndSit = GetUnityHwnd();
-                    if (avSit != null && animSit != null && hwndSit != IntPtr.Zero &&
-                        GetWindowRect(hwndSit, out RECT wrSit) && GetCurrentMonitorInfoEx(out _, out RECT wkSit, out _))
-                    {
-                        int ww = wrSit.Right - wrSit.Left;
-                        int wh2 = wrSit.Bottom - wrSit.Top;
-                        float snapY = ComputeFallTaskbarY(avSit, animSit, wh2, wkSit.Bottom, cfgSavedSitClipName, wrSit.Top);
-                        MoveWindow(hwndSit, wrSit.Left, Mathf.RoundToInt(snapY), ww, wh2, true);
-                        DandadanBootstrap.Log($"StartupSitAlign: work.Bottom={wkSit.Bottom} snapY={snapY:F0}");
-                    }
-                }
-                catch { }
-                yield return null;
-            }
             startupRevealed = true;
             var avReveal = GetCurrentAvatarObject();
             if (avReveal != null && !avatarHidden && !hiddenByFullscreen)
@@ -3405,8 +3384,8 @@ namespace DandadanMatePlugin
                                     // Always keep avatar center visible on the TARGET monitor's work area!
                                     int minX = work.Left + 100 - w / 2;
                                     int maxX = work.Right - 100 - w / 2;
-                                    int minY = work.Top + 80 - h / 2;
-                                    int maxY = work.Bottom - 80 - h / 2;
+                                    int minY = work.Top - 120;
+                                    int maxY = work.Top + 260;
                                     targetX = Mathf.Clamp(targetX, minX, maxX);
                                     targetY = Mathf.Clamp(targetY, minY, maxY);
                                 }
@@ -4897,6 +4876,10 @@ namespace DandadanMatePlugin
                 }
                 catch { }
             }
+
+            // Update Dan Fessler Silhouette Hull at the VERY END of LateUpdate so it matches the final frame pose with zero lag!
+            if (hoverGhostActive)
+                UpdateHoverGhostSilhouetteHull();
         }
 
         private void OnGUI()
@@ -5197,6 +5180,43 @@ namespace DandadanMatePlugin
             return true;
         }
 
+        private static readonly HumanBodyBones[] HoverHitBones = new[]
+        {
+            HumanBodyBones.Head, HumanBodyBones.Chest, HumanBodyBones.Spine, HumanBodyBones.Hips,
+            HumanBodyBones.LeftUpperArm, HumanBodyBones.RightUpperArm,
+            HumanBodyBones.LeftLowerArm, HumanBodyBones.RightLowerArm,
+            HumanBodyBones.LeftHand, HumanBodyBones.RightHand,
+            HumanBodyBones.LeftUpperLeg, HumanBodyBones.RightUpperLeg,
+            HumanBodyBones.LeftLowerLeg, HumanBodyBones.RightLowerLeg,
+            HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot,
+        };
+
+        private bool IsPointOverAvatarTight(GameObject currAvatar, Camera cam, float gx, float gy)
+        {
+            if (currAvatar == null || cam == null) return false;
+            var anim = GetCurrentAvatarAnimator();
+            if (anim != null && anim.isHuman)
+            {
+                float sc = Mathf.Clamp(currAvatar.transform.lossyScale.y, 0.2f, 2.5f);
+                float hitRadPx = 42f * sc * (Screen.height / 1024f);
+                float hitRadSq = hitRadPx * hitRadPx;
+                for (int i = 0; i < HoverHitBones.Length; i++)
+                {
+                    var b = anim.GetBoneTransform(HoverHitBones[i]);
+                    if (b == null) continue;
+                    Vector3 sp = cam.WorldToScreenPoint(b.position);
+                    if (sp.z <= 0.01f) continue;
+                    float dx = gx - sp.x;
+                    float dy = gy - (Screen.height - sp.y);
+                    float mult = (HoverHitBones[i] == HumanBodyBones.Head || HoverHitBones[i] == HumanBodyBones.Chest || HoverHitBones[i] == HumanBodyBones.Hips) ? 1.45f : 1.0f;
+                    if (dx * dx + dy * dy <= hitRadSq * mult * mult)
+                        return true;
+                }
+                return false;
+            }
+            return GetAvatarGuiRect(currAvatar, cam, out Rect avRect) && avRect.Contains(new Vector2(gx, gy));
+        }
+
         private void EnsureGhostOutlineMaterials()
         {
             if (ghostDepthOnlyMat == null)
@@ -5218,14 +5238,13 @@ namespace DandadanMatePlugin
                 Shader sh = Shader.Find("Hidden/Internal-Colored");
                 if (sh != null)
                 {
-                    // Dan Fessler Silhouette Hull material: pure solid white, Cull Front (backfaces of silhouette hull),
-                    // ZTest LEqual against 2998 depth-only pass so creases eat the outline from the outside in!
+                    // Dan Fessler Silhouette Hull material: pure solid white, Cull Off (interior rejected by 2998 depth-only pass!)
                     ghostWhiteOutlineMat = new Material(sh) { hideFlags = HideFlags.HideAndDontSave };
-                    ghostWhiteOutlineMat.SetInt("_SrcBlend", 5); // SrcAlpha
+                    ghostWhiteOutlineMat.SetInt("_SrcBlend", 5);  // SrcAlpha
                     ghostWhiteOutlineMat.SetInt("_DstBlend", 10); // OneMinusSrcAlpha
-                    ghostWhiteOutlineMat.SetInt("_Cull", 1);     // Front (draw backfaces)
+                    ghostWhiteOutlineMat.SetInt("_Cull", 0);      // Off (guarantees extruded silhouette band renders cleanly)
                     ghostWhiteOutlineMat.SetInt("_ZWrite", 0);
-                    ghostWhiteOutlineMat.SetInt("_ZTest", 4);    // LessEqual
+                    ghostWhiteOutlineMat.SetInt("_ZTest", 4);     // LessEqual
                     ghostWhiteOutlineMat.SetColor("_Color", Color.white);
                     ghostWhiteOutlineMat.renderQueue = 2999;
                 }
@@ -5470,11 +5489,8 @@ namespace DandadanMatePlugin
                 if (showWindow && windowRect.Contains(new Vector2(gx, gy)))
                     overMenu = true;
 
-                if (startupRevealed && !avatarHidden && !hiddenByFullscreen && !overMenu &&
-                    GetAvatarGuiRect(currAvatar, cam, out Rect avRect))
-                {
-                    overAvatar = avRect.Contains(new Vector2(gx, gy));
-                }
+                if (startupRevealed && !avatarHidden && !hiddenByFullscreen && !overMenu)
+                    overAvatar = IsPointOverAvatarTight(currAvatar, cam, gx, gy);
             }
             isHoveringAvatarNow = overAvatar;
 
@@ -5515,8 +5531,6 @@ namespace DandadanMatePlugin
             bool wantGhost = cfgHoverGhostOutline && overAvatar && !draggingNow;
             if (wantGhost != hoverGhostActive)
                 SetHoverGhostMaterials(currAvatar, wantGhost);
-            else if (hoverGhostActive)
-                UpdateHoverGhostSilhouetteHull();
         }
 
         private void DrawPassthroughIndicator()
