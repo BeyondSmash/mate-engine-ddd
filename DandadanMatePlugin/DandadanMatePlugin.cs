@@ -3694,6 +3694,19 @@ namespace DandadanMatePlugin
                     }
                 }
 
+                // Also detach rear coat chains from VRMSpringBone so scroll-scaling never flings the back hem through her shorts
+                string[] rearPrefixes = { "Coat_B", "Coat_LE", "Coat_LF", "Coat_RE", "Coat_RF" };
+                foreach (var rp in rearPrefixes)
+                {
+                    if (map.TryGetValue(rp + "1", out var rj1) && rj1 != null)
+                    {
+                        managedRoots.Add(rj1);
+                        rj1.localRotation = Quaternion.identity;
+                    }
+                    if (map.TryGetValue(rp + "2", out var rj2) && rj2 != null) rj2.localRotation = Quaternion.identity;
+                    if (map.TryGetValue(rp + "3", out var rj3) && rj3 != null) rj3.localRotation = Quaternion.identity;
+                }
+
                 // Detach these front coat roots from VRMSpringBone so SpringBones don't fight the smooth lap drape
                 if (managedRoots.Count > 0)
                 {
