@@ -2754,6 +2754,7 @@ namespace DandadanMatePlugin
 
         private bool CaptureSessionState()
         {
+            if (!sessionRestored) return false;
             bool changed = false;
             try
             {
@@ -3074,7 +3075,12 @@ namespace DandadanMatePlugin
                             {
                                 RefreshMateAnimClips(anim);
                                 var sitClip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgSavedSitClipName, StringComparison.OrdinalIgnoreCase));
-                                if (sitClip != null) PlayClipOnMain(sitClip, null, true);
+                                DandadanBootstrap.Log($"RestoreSit[{tag}]: clip='{cfgSavedSitClipName}' found={(sitClip != null)} clipsCount={cachedMateClips.Count}");
+                                if (sitClip != null)
+                                {
+                                    PlayClipOnMain(sitClip, null, true);
+                                    activeSitClipKey = sitClip.name;
+                                }
                             }
                         }
                         if (!string.IsNullOrEmpty(cfgSavedSitClipName))
@@ -4672,7 +4678,7 @@ namespace DandadanMatePlugin
             float tailW = 28f;
             float tailH = 19f;
             float tailCenterX = Mathf.Clamp(sp.x, bx + 22f, bx + bw - 22f);
-            Rect tailRect = new Rect(tailCenterX - tailW * 0.5f, by + bh - 3f, tailW, tailH);
+            Rect tailRect = new Rect(tailCenterX - tailW * 0.5f, by + bh - 1f, tailW, tailH);
             GUI.DrawTexture(tailRect, GetOrCreateSpeechBubbleTailTex());
 
             Rect textRect = new Rect(bx + padX, by + padY, innerW + 4f, innerH + 6f);
