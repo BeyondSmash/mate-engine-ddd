@@ -193,12 +193,12 @@ namespace DandadanMatePlugin
         private float cfgRimIntensity = 0.8f;
         private float cfgRimReach = 0.15f;
         private float cfgRimSharpness = 4.0f;
-        // Dynamic Ambient Occlusion (PostProcessing SSAO / MSVO)
+        // Dynamic Ambient Occlusion (PostProcessing SAO — works with Ultra MSAA!)
         private bool cfgEnableDynamicAO = true;
-        private int cfgAOMode = 0; // 0 = MSVO (Multi-Scale Volumetric), 1 = SAO (Scalable Ambient)
-        private float cfgAOIntensity = 1.25f;
+        private int cfgAOMode = 1; // 1 = SAO (MSAA-compatible, default!), 0 = MSVO (non-MSAA only)
+        private float cfgAOIntensity = 1.8f;
         private float cfgAOThickness = 2.0f;
-        private float cfgAORadius = 0.25f;
+        private float cfgAORadius = 0.28f;
         private float cfgAODirectLight = 0.35f;
         private float cfgAOR = 0.14f;
         private float cfgAOG = 0.10f;
@@ -1762,6 +1762,17 @@ namespace DandadanMatePlugin
                     customAO.ambientOnly.Override(false);
                     customAO.color.Override(new Color(Mathf.Clamp01(cfgAOR), Mathf.Clamp01(cfgAOG), Mathf.Clamp01(cfgAOB), 1f));
                     customAO.quality.Override(AmbientOcclusionQuality.High);
+                    var togglesDbg = FindFirstObjectByType<SettingsHandlerToggles>(FindObjectsInactive.Include);
+                    string stockInfo = "none";
+                    if (togglesDbg != null && GetField(togglesDbg, "ambientOcclusionObject") is GameObject sGo && sGo != null)
+                    {
+                        var spv = sGo.GetComponent<PostProcessVolume>();
+                        string sAoInfo = "noAO";
+                        if (spv != null && spv.sharedProfile != null && spv.sharedProfile.TryGetSettings(out AmbientOcclusion stockAoSet))
+                            sAoInfo = $"mode={stockAoSet.mode.value},int={stockAoSet.intensity.value},rad={stockAoSet.radius.value},thk={stockAoSet.thicknessModifier.value},ambOnly={stockAoSet.ambientOnly.value},prio={spv.priority}";
+                        stockInfo = $"{sGo.name}({sAoInfo})";
+                    }
+                    DandadanBootstrap.Log($"AODiag: en={cfgEnableDynamicAO} mode={cfgAOMode} int={cfgAOIntensity:F2} camPath={cam.actualRenderingPath} ppAA={ppLayer.antialiasingMode} hdr={cam.allowHDR} stock={stockInfo}");
                 }
             }
             catch (Exception ex) { DandadanBootstrap.Log($"ApplyAmbientOcclusion error: {ex.Message}"); }
@@ -4260,15 +4271,15 @@ namespace DandadanMatePlugin
                 {
                     GUILayout.BeginHorizontal();
                     GUILayout.Label("AO Mode:", GUILayout.Width(84));
-                    if (GUILayout.Button(cfgAOMode == 0 ? "[MSVO Crisp]" : "MSVO Crisp")) { cfgAOMode = 0; ApplyAmbientOcclusion(); SaveConfig(); }
-                    if (GUILayout.Button(cfgAOMode == 1 ? "[SAO Radius]" : "SAO Radius")) { cfgAOMode = 1; ApplyAmbientOcclusion(); SaveConfig(); }
+                    if (GUILayout.Button(cfgAOMode == 1 ? "[SAO (Ultra AA)]" : "SAO (Ultra AA)")) { cfgAOMode = 1; ApplyAmbientOcclusion(); SaveConfig(); }
+                    if (GUILayout.Button(cfgAOMode == 0 ? "[MSVO (No MSAA)]" : "MSVO (No MSAA)")) { cfgAOMode = 0; ApplyAmbientOcclusion(); SaveConfig(); }
                     GUILayout.EndHorizontal();
 
-                    bool aoChg = DrawSlider("AO Intens", ref cfgAOIntensity, 0f, 4f, 1.25f);
+                    bool aoChg = DrawSlider("AO Intens", ref cfgAOIntensity, 0f, 4f, 1.8f);
                     if (cfgAOMode == 0)
                         aoChg |= DrawSlider("AO Thick", ref cfgAOThickness, 1f, 10f, 2.0f);
                     else
-                        aoChg |= DrawSlider("AO Radius", ref cfgAORadius, 0.02f, 1.5f, 0.25f);
+                        aoChg |= DrawSlider("AO Radius", ref cfgAORadius, 0.02f, 1.5f, 0.28f);
                     aoChg |= DrawSlider("AO Direct", ref cfgAODirectLight, 0f, 1f, 0.35f) |
                              DrawSlider("AO Tint R", ref cfgAOR, 0f, 1f, 0.14f) |
                              DrawSlider("AO Tint G", ref cfgAOG, 0f, 1f, 0.10f) |
@@ -4276,7 +4287,7 @@ namespace DandadanMatePlugin
                     if (aoChg) { ApplyAmbientOcclusion(); SaveConfig(); }
                     if (GUILayout.Button("Reset Dynamic AO"))
                     {
-                        cfgAOMode = 0; cfgAOIntensity = 1.25f; cfgAOThickness = 2.0f; cfgAORadius = 0.25f;
+                        cfgAOMode = 1; cfgAOIntensity = 1.8f; cfgAOThickness = 2.0f; cfgAORadius = 0.28f;
                         cfgAODirectLight = 0.35f; cfgAOR = 0.14f; cfgAOG = 0.10f; cfgAOB = 0.18f;
                         sliderTextBufs.Clear();
                         ApplyAmbientOcclusion();
