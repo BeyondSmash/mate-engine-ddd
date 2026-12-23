@@ -416,6 +416,23 @@ namespace DandadanMatePlugin
         private float tandemOffsetX = 0.72f;
         private AudioSource voiceSource;
         private Dictionary<string, string> voiceTranscripts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, string> voiceTranscriptsJP = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private List<int> activeDialogueMouthRows = new List<int>();
+        private float voicePlayStartTime = 0f;
+        private float voicePlayDuration = 1.5f;
+        private int activeDialogueEyeRow = 0;
+        private int activeDialogueClosedMouthRow = 0;
+        private int manualEyeRow = -1;   // -1 = Auto (dialogue/blink), 0..15 = manual override
+        private int manualMouthRow = -1; // -1 = Auto (dialogue visemes), 0..14 = manual override
+        private bool cfgShowBigHands = false;
+        private bool cfgAutoBigHands = true;
+        private Mesh cachedLeftBigHandMesh;
+        private Mesh cachedRightBigHandMesh;
+        private Material cachedBigHandMat;
+        private GameObject spawnedLeftBigHand;
+        private GameObject spawnedRightBigHand;
+        private int bigHandOwnerAvatarId = 0;
+        private float bigHandShowLerp = 0f;
         private bool cfgShowSpeechBubble = true;
         private float cfgBubbleYOffset = -40f;
         private float cfgBubbleFontSize = 15f;
@@ -608,6 +625,8 @@ namespace DandadanMatePlugin
                         case "ModelOpacity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelOpacity); break;
                         case "HoverGhostOutline": bool.TryParse(v, out cfgHoverGhostOutline); break;
                         case "ClickPassthrough": bool.TryParse(v, out cfgClickPassthrough); break;
+                        case "ShowBigHands": bool.TryParse(v, out cfgShowBigHands); break;
+                        case "AutoBigHands": bool.TryParse(v, out cfgAutoBigHands); break;
                         case "CoatLapLift": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCoatLapLift); break;
                         case "MinAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMinAvatarScale); break;
                         case "MaxAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMaxAvatarScale); break;
@@ -855,6 +874,8 @@ namespace DandadanMatePlugin
                     $"ModelOpacity={cfgModelOpacity.ToString(CultureInfo.InvariantCulture)}",
                     $"HoverGhostOutline={cfgHoverGhostOutline}",
                     $"ClickPassthrough={cfgClickPassthrough}",
+                    $"ShowBigHands={cfgShowBigHands}",
+                    $"AutoBigHands={cfgAutoBigHands}",
                     $"CoatLapLift={cfgCoatLapLift.ToString(CultureInfo.InvariantCulture)}",
                     $"MinAvatarScale={cfgMinAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"MaxAvatarScale={cfgMaxAvatarScale.ToString(CultureInfo.InvariantCulture)}",
@@ -2729,7 +2750,12 @@ namespace DandadanMatePlugin
                     if (raw.StartsWith("Character,", StringComparison.OrdinalIgnoreCase)) continue;
                     var cols = ParseCsvLine(raw);
                     if (cols.Count >= 5 && !string.IsNullOrEmpty(cols[2]) && !string.IsNullOrEmpty(cols[4]))
-                        voiceTranscripts[cols[2].Trim()] = cols[4].Trim();
+                    {
+                        string key = cols[2].Trim();
+                        voiceTranscripts[key] = cols[4].Trim();
+                        if (!string.IsNullOrEmpty(cols[3]))
+                            voiceTranscriptsJP[key] = cols[3].Trim();
+                    }
                 }
                 DandadanBootstrap.Log($"Loaded {voiceTranscripts.Count} EN voice transcripts for speech bubbles");
             }
@@ -2760,53 +2786,316 @@ namespace DandadanMatePlugin
         {
             if (string.IsNullOrEmpty(path)) return;
             string fname = Path.GetFileName(path);
-            if (voiceTranscripts.TryGetValue(fname, out string en) && !string.IsNullOrEmpty(en))
+            string en = "";
+            string jp = "";
+            if (voiceTranscripts.TryGetValue(fname, out en) && !string.IsNullOrEmpty(en))
             {
                 activeSpeechText = en;
                 speechBubbleTimer = Mathf.Max(2.2f, clipLen + 1.5f);
             }
+            voiceTranscriptsJP.TryGetValue(fname, out jp);
+
             string fl = fname.ToLowerInvariant();
-            if (fl.Contains("taunt") || fl.Contains("error") || fl.Contains("reaction08") || fl.Contains("attack"))
+            string enLow = (en ?? "").ToLowerInvariant();
+            if (fl.Contains("taunt") || fl.Contains("error") || fl.Contains("reaction08") || fl.Contains("attack") || fl.Contains("hs"))
+            {
                 activeVoiceMood = BlendShapePreset.Angry;
-            else if (fl.Contains("reaction06") || fl.Contains("rank_down") || fl.Contains("dead") || fl.Contains("damage"))
+                activeDialogueEyeRow = enLow.Contains("!") ? 4 : 5;
+                activeDialogueClosedMouthRow = 5;
+            }
+            else if (fl.Contains("reaction06") || fl.Contains("rank_down") || fl.Contains("dead") || fl.Contains("damage") || enLow.Contains("sigh") || enLow.Contains("bummed"))
+            {
                 activeVoiceMood = BlendShapePreset.Sorrow;
-            else if (fl.Contains("home_start") || fl.Contains("win") || fl.Contains("medal") || fl.Contains("mission") || fl.Contains("pose"))
+                activeDialogueEyeRow = 7;
+                activeDialogueClosedMouthRow = 9;
+            }
+            else if (fl.Contains("home_start") || fl.Contains("win") || fl.Contains("medal") || fl.Contains("mission") || fl.Contains("pose") || enLow.Contains("?"))
+            {
                 activeVoiceMood = BlendShapePreset.Joy;
+                activeDialogueEyeRow = enLow.Contains("?") ? 14 : 12;
+                activeDialogueClosedMouthRow = 0;
+            }
             else
+            {
                 activeVoiceMood = BlendShapePreset.Fun;
+                activeDialogueEyeRow = enLow.Contains("!") ? 15 : 0;
+                activeDialogueClosedMouthRow = 0;
+            }
+            BuildDialogueVisemes(string.IsNullOrEmpty(jp) ? en : jp, activeVoiceMood, enLow.Contains("!"));
+            voicePlayStartTime = UnityEngine.Time.time;
+            voicePlayDuration = Mathf.Max(0.25f, clipLen);
+        }
+
+        private void BuildDialogueVisemes(string text, BlendShapePreset mood, bool exclaim)
+        {
+            activeDialogueMouthRows.Clear();
+            if (string.IsNullOrEmpty(text))
+            {
+                activeDialogueMouthRows.Add(2);
+                activeDialogueMouthRows.Add(3);
+                activeDialogueMouthRows.Add(8);
+                return;
+            }
+            bool angry = (mood == BlendShapePreset.Angry);
+            bool sad = (mood == BlendShapePreset.Sorrow);
+            int rowA = angry ? (exclaim ? 10 : 6) : (sad ? 7 : 2);
+            int rowI = angry ? 1 : 12;
+            int rowU = 4;
+            int rowE = angry ? 7 : 3;
+            int rowO = exclaim ? 10 : 8;
+            int rowC = activeDialogueClosedMouthRow;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                // Japanese Hiragana & Katakana exact vowel mapping
+                if ("あかさたなはまやらわがざだばぱぁゃアカサタナハマヤラワガザダバパァャ".IndexOf(ch) >= 0)
+                    activeDialogueMouthRows.Add(rowA);
+                else if ("いきしちにひみりぎじぢびぴぃイキシチニヒミリギジヂビピィ".IndexOf(ch) >= 0)
+                    activeDialogueMouthRows.Add(rowI);
+                else if ("うくすつぬふむゆるぐずづぶぷぅゅウクスツヌフムユルグズヅブプゥュ".IndexOf(ch) >= 0)
+                    activeDialogueMouthRows.Add(rowU);
+                else if ("えけせてねへめれげぜでべぺぇエケセテネヘメレゲゼデベペェ".IndexOf(ch) >= 0)
+                    activeDialogueMouthRows.Add(rowE);
+                else if ("おこそとのほもよろをごぞどぼぽぉょオコソトノホモヨロヲゴゾドボポォョ".IndexOf(ch) >= 0)
+                    activeDialogueMouthRows.Add(rowO);
+                else if (ch == 'ん' || ch == 'ン' || ch == 'っ' || ch == 'ッ' || ch == '、' || ch == '。' || ch == ' ' || ch == ',' || ch == '.')
+                    activeDialogueMouthRows.Add(rowC);
+                else if (ch == 'ー')
+                {
+                    if (activeDialogueMouthRows.Count > 0)
+                        activeDialogueMouthRows.Add(activeDialogueMouthRows[activeDialogueMouthRows.Count - 1]);
+                }
+                else
+                {
+                    // English fallback vowels/bilabials
+                    char lc = char.ToLowerInvariant(ch);
+                    if (lc == 'a') activeDialogueMouthRows.Add(rowA);
+                    else if (lc == 'i' || lc == 'y') activeDialogueMouthRows.Add(rowI);
+                    else if (lc == 'u' || lc == 'w') activeDialogueMouthRows.Add(rowU);
+                    else if (lc == 'e') activeDialogueMouthRows.Add(rowE);
+                    else if (lc == 'o') activeDialogueMouthRows.Add(rowO);
+                    else if (lc == 'm' || lc == 'b' || lc == 'p') activeDialogueMouthRows.Add(rowC);
+                }
+            }
+            if (activeDialogueMouthRows.Count == 0)
+                activeDialogueMouthRows.Add(rowA);
+        }
+
+        private void SetFaceAtlasRows(GameObject currAvatar, int eyeRow, int mouthRow)
+        {
+            if (currAvatar == null) return;
+            foreach (var r in currAvatar.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null) continue;
+                var mats = r.sharedMaterials;
+                if (mats == null) continue;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    var m = mats[i];
+                    if (m == null || !m.HasProperty("_MainTex_ST")) continue;
+                    string mn = m.name.ToLowerInvariant();
+                    if (mn.Contains("face_eyes") && !mn.Contains("closed") && eyeRow >= 0)
+                        m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, -eyeRow / 16f));
+                    else if (mn.Contains("face_mouth") && mouthRow >= 0)
+                        m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, -mouthRow / 16f));
+                }
+            }
         }
 
         private void UpdateVoiceExpressions(GameObject currAvatar)
         {
             if (currAvatar == null) return;
-            var proxy = currAvatar.GetComponentInChildren<VRMBlendShapeProxy>();
-            if (proxy == null) return;
+
+            // Manual 16x16 expression override takes priority when set
+            if (manualEyeRow >= 0 || manualMouthRow >= 0)
+            {
+                SetFaceAtlasRows(currAvatar, manualEyeRow, manualMouthRow);
+                return;
+            }
 
             bool speaking = voiceSource != null && voiceSource.isPlaying && !cfgMuteModels;
             if (speaking)
             {
                 voiceExprActive = true;
-                float t = UnityEngine.Time.time;
-                // Natural speech syllable cadence (A / O / E / brief pauses) while voice is playing
-                float env = Mathf.Sin(t * 16.5f) + 0.55f * Mathf.Sin(t * 27.3f);
-                bool mouthOpen = env > -0.25f;
-                float vowel = Mathf.Sin(t * 7.2f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.A), mouthOpen && vowel > 0.2f ? 1f : 0f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.O), mouthOpen && vowel <= 0.2f && vowel > -0.45f ? 1f : 0f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.E), mouthOpen && vowel <= -0.45f ? 1f : 0f);
-                if (activeVoiceMood != BlendShapePreset.Neutral)
-                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(activeVoiceMood), 1f);
+                int mouthRow = activeDialogueClosedMouthRow;
+                if (activeDialogueMouthRows.Count > 0 && voicePlayDuration > 0.05f)
+                {
+                    float elapsed = Mathf.Max(0f, UnityEngine.Time.time - voicePlayStartTime);
+                    float frac = Mathf.Clamp01(elapsed / voicePlayDuration);
+                    int idx = Mathf.Clamp(Mathf.FloorToInt(frac * activeDialogueMouthRows.Count), 0, activeDialogueMouthRows.Count - 1);
+                    mouthRow = activeDialogueMouthRows[idx];
+                    float pulse = Mathf.Sin(elapsed * 22f);
+                    if (pulse < -0.82f) mouthRow = activeDialogueClosedMouthRow;
+                }
+                SetFaceAtlasRows(currAvatar, activeDialogueEyeRow, mouthRow);
             }
             else if (voiceExprActive)
             {
                 voiceExprActive = false;
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.A), 0f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.O), 0f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.E), 0f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Joy), 0f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Fun), 0f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Angry), 0f);
-                proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Sorrow), 0f);
+                SetFaceAtlasRows(currAvatar, 0, 0);
+                var proxy = currAvatar.GetComponentInChildren<VRMBlendShapeProxy>();
+                if (proxy != null)
+                {
+                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.A), 0f);
+                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.O), 0f);
+                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.E), 0f);
+                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Joy), 0f);
+                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Fun), 0f);
+                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Angry), 0f);
+                    proxy.ImmediatelySetValue(BlendShapeKey.CreateFromPreset(BlendShapePreset.Sorrow), 0f);
+                }
+            }
+        }
+
+        private Mesh LoadDmeshFile(string path, string meshName)
+        {
+            if (!File.Exists(path)) return null;
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                int off = 0;
+                int vCount = BitConverter.ToInt32(bytes, off); off += 4;
+                int iCount = BitConverter.ToInt32(bytes, off); off += 4;
+                var verts = new Vector3[vCount];
+                for (int i = 0; i < vCount; i++)
+                {
+                    float x = BitConverter.ToSingle(bytes, off); off += 4;
+                    float y = BitConverter.ToSingle(bytes, off); off += 4;
+                    float z = BitConverter.ToSingle(bytes, off); off += 4;
+                    verts[i] = new Vector3(x, y, z);
+                }
+                var norms = new Vector3[vCount];
+                for (int i = 0; i < vCount; i++)
+                {
+                    float x = BitConverter.ToSingle(bytes, off); off += 4;
+                    float y = BitConverter.ToSingle(bytes, off); off += 4;
+                    float z = BitConverter.ToSingle(bytes, off); off += 4;
+                    norms[i] = new Vector3(x, y, z);
+                }
+                var uvs = new Vector2[vCount];
+                for (int i = 0; i < vCount; i++)
+                {
+                    float u = BitConverter.ToSingle(bytes, off); off += 4;
+                    float v = BitConverter.ToSingle(bytes, off); off += 4;
+                    uvs[i] = new Vector2(u, v);
+                }
+                var tris = new int[iCount];
+                for (int i = 0; i < iCount; i++)
+                {
+                    tris[i] = BitConverter.ToInt32(bytes, off); off += 4;
+                }
+                var m = new Mesh { name = meshName };
+                m.vertices = verts;
+                m.normals = norms;
+                m.uv = uvs;
+                m.triangles = tris;
+                m.RecalculateBounds();
+                return m;
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"LoadDmeshFile error ({path}): {ex.Message}"); return null; }
+        }
+
+        private void UpdatePsychicBigHands(GameObject currAvatar)
+        {
+            if (currAvatar == null) return;
+            bool isMomo = GetActiveCharacterKey() == "momo";
+
+            bool psychicAnimPlaying = false;
+            if (isMomo && cfgAutoBigHands && mainCompassRunner != null && mainCompassRunner.Active && !string.IsNullOrEmpty(manualAnimClipName))
+            {
+                string cn = manualAnimClipName.ToLowerInvariant();
+                if (cn.Contains("attack") || cn.Contains("hs") || cn.Contains("skill") || cn.Contains("ability") || cn.Contains("win") || cn.Contains("pose") || cn.Contains("appeal"))
+                    psychicAnimPlaying = true;
+            }
+
+            bool wantHands = isMomo && startupRevealed && !avatarHidden && !hiddenByFullscreen && (cfgShowBigHands || psychicAnimPlaying);
+            float targetLerp = wantHands ? 1f : 0f;
+            bigHandShowLerp = Mathf.MoveTowards(bigHandShowLerp, targetLerp, Time.deltaTime * 4.5f);
+
+            if (bigHandShowLerp <= 0.005f)
+            {
+                if (spawnedLeftBigHand != null && spawnedLeftBigHand.activeSelf) spawnedLeftBigHand.SetActive(false);
+                if (spawnedRightBigHand != null && spawnedRightBigHand.activeSelf) spawnedRightBigHand.SetActive(false);
+                return;
+            }
+
+            int avId = currAvatar.GetInstanceID();
+            if (spawnedLeftBigHand == null || spawnedRightBigHand == null || bigHandOwnerAvatarId != avId)
+            {
+                if (spawnedLeftBigHand != null) Destroy(spawnedLeftBigHand);
+                if (spawnedRightBigHand != null) Destroy(spawnedRightBigHand);
+                bigHandOwnerAvatarId = avId;
+
+                if (cachedLeftBigHandMesh == null)
+                    cachedLeftBigHandMesh = LoadDmeshFile(Path.Combine(cfgCompassRoot, "vrm_output", "Momo_LeftBigHand.dmesh"), "Momo_LeftBigHand");
+                if (cachedRightBigHandMesh == null)
+                    cachedRightBigHandMesh = LoadDmeshFile(Path.Combine(cfgCompassRoot, "vrm_output", "Momo_RightBigHand.dmesh"), "Momo_RightBigHand");
+                if (cachedBigHandMat == null)
+                {
+                    Shader sh = Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
+                    if (sh != null)
+                    {
+                        cachedBigHandMat = new Material(sh);
+                        cachedBigHandMat.hideFlags = HideFlags.HideAndDontSave;
+                        string texPath = Path.Combine(cfgCompassRoot, "vrm_output", "Momo_BigHand_tex.png");
+                        if (File.Exists(texPath))
+                        {
+                            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+                            var icType = Type.GetType("UnityEngine.ImageConversion, UnityEngine.ImageConversionModule");
+                            var loadM = icType?.GetMethod("LoadImage", new[] { typeof(Texture2D), typeof(byte[]), typeof(bool) });
+                            if (loadM != null && (bool)loadM.Invoke(null, new object[] { tex, File.ReadAllBytes(texPath), false }))
+                                cachedBigHandMat.mainTexture = tex;
+                        }
+                        cachedBigHandMat.color = new Color(0.28f, 1.0f, 0.78f, 0.76f);
+                    }
+                }
+
+                if (cachedLeftBigHandMesh != null && cachedBigHandMat != null)
+                {
+                    spawnedLeftBigHand = new GameObject("Dandadan_LeftBigHand");
+                    spawnedLeftBigHand.transform.SetParent(currAvatar.transform, false);
+                    spawnedLeftBigHand.AddComponent<MeshFilter>().sharedMesh = cachedLeftBigHandMesh;
+                    var mr = spawnedLeftBigHand.AddComponent<MeshRenderer>();
+                    mr.sharedMaterial = cachedBigHandMat;
+                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    mr.receiveShadows = false;
+                }
+                if (cachedRightBigHandMesh != null && cachedBigHandMat != null)
+                {
+                    spawnedRightBigHand = new GameObject("Dandadan_RightBigHand");
+                    spawnedRightBigHand.transform.SetParent(currAvatar.transform, false);
+                    spawnedRightBigHand.AddComponent<MeshFilter>().sharedMesh = cachedRightBigHandMesh;
+                    var mr = spawnedRightBigHand.AddComponent<MeshRenderer>();
+                    mr.sharedMaterial = cachedBigHandMat;
+                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    mr.receiveShadows = false;
+                }
+            }
+
+            float t = UnityEngine.Time.time;
+            float smooth = bigHandShowLerp * bigHandShowLerp * (3f - 2f * bigHandShowLerp);
+            float sc = 0.56f * smooth;
+            float bobL = Mathf.Sin(t * 2.4f) * 0.045f;
+            float bobR = Mathf.Sin(t * 2.4f + 1.1f) * 0.045f;
+            if (cachedBigHandMat != null)
+            {
+                float pulse = 0.70f + 0.14f * Mathf.Sin(t * 4.2f);
+                cachedBigHandMat.color = new Color(0.24f, 1.0f, 0.78f, pulse * smooth);
+            }
+            if (spawnedLeftBigHand != null)
+            {
+                if (!spawnedLeftBigHand.activeSelf) spawnedLeftBigHand.SetActive(true);
+                spawnedLeftBigHand.transform.localPosition = new Vector3(-0.08f, 1.08f + bobL, -0.25f);
+                spawnedLeftBigHand.transform.localRotation = Quaternion.Euler(Mathf.Sin(t * 1.8f) * 5f, 180f, Mathf.Cos(t * 1.5f) * 4f);
+                spawnedLeftBigHand.transform.localScale = Vector3.one * sc;
+            }
+            if (spawnedRightBigHand != null)
+            {
+                if (!spawnedRightBigHand.activeSelf) spawnedRightBigHand.SetActive(true);
+                spawnedRightBigHand.transform.localPosition = new Vector3(0.08f, 1.08f + bobR, -0.25f);
+                spawnedRightBigHand.transform.localRotation = Quaternion.Euler(Mathf.Sin(t * 1.8f + 0.9f) * 5f, 180f, -Mathf.Cos(t * 1.5f + 0.9f) * 4f);
+                spawnedRightBigHand.transform.localScale = Vector3.one * sc;
             }
         }
 
@@ -3979,6 +4268,7 @@ namespace DandadanMatePlugin
                 SetRenderersEnabled(currAvatar, false);
             UpdateCameraHeadroom(currAvatar);
             UpdateHoverGhostAndPassthrough(currAvatar);
+            UpdatePsychicBigHands(currAvatar);
 
             var anim = GetCurrentAvatarAnimator();
 
@@ -5118,6 +5408,15 @@ namespace DandadanMatePlugin
                     passthroughToastTimer = 2.2f;
                     SaveConfig();
                 }
+                if (GetActiveCharacterKey() == "momo")
+                {
+                    GUILayout.BeginHorizontal();
+                    bool newBH = GUILayout.Toggle(cfgShowBigHands, " Psychic Giant Hands");
+                    if (newBH != cfgShowBigHands) { cfgShowBigHands = newBH; SaveConfig(); }
+                    bool newAutoBH = GUILayout.Toggle(cfgAutoBigHands, " Auto on Psychic Anims");
+                    if (newAutoBH != cfgAutoBigHands) { cfgAutoBigHands = newAutoBH; SaveConfig(); }
+                    GUILayout.EndHorizontal();
+                }
                 bool scaleLimChg = false;
                 if (DrawSlider("Min Scale", ref cfgMinAvatarScale, 0.05f, 1.5f, 0.08f))
                 {
@@ -5315,6 +5614,47 @@ namespace DandadanMatePlugin
                 {
                     cfgModelStandArmSpread[activeMk] = armSpread;
                     SaveConfig();
+                }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                GUILayout.BeginHorizontal();
+                DrawSectionHeader("FACIAL EXPRESSIONS (16x16)", "#F9A8D4");
+                if (GUILayout.Button(manualEyeRow < 0 && manualMouthRow < 0 ? "[Auto]" : "Auto", GUILayout.Width(56)))
+                {
+                    manualEyeRow = -1;
+                    manualMouthRow = -1;
+                    SetFaceAtlasRows(GetCurrentAvatarObject(), 0, 0);
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.Label($"<size=11><color=#CBD5E1>Eyes ({(manualEyeRow < 0 ? "Auto" : manualEyeRow.ToString())}):</color></size>");
+                for (int r0 = 0; r0 < 16; r0 += 8)
+                {
+                    GUILayout.BeginHorizontal();
+                    for (int ei = r0; ei < r0 + 8; ei++)
+                    {
+                        if (GUILayout.Button(manualEyeRow == ei ? $"[{ei}]" : ei.ToString(), GUILayout.Height(22)))
+                        {
+                            manualEyeRow = (manualEyeRow == ei) ? -1 : ei;
+                            SetFaceAtlasRows(GetCurrentAvatarObject(), manualEyeRow < 0 ? 0 : manualEyeRow, manualMouthRow);
+                        }
+                    }
+                    GUILayout.EndHorizontal();
+                }
+                GUILayout.Label($"<size=11><color=#CBD5E1>Mouth ({(manualMouthRow < 0 ? "Auto" : manualMouthRow.ToString())}):</color></size>");
+                for (int r0 = 0; r0 < 15; r0 += 8)
+                {
+                    GUILayout.BeginHorizontal();
+                    for (int mi = r0; mi < Mathf.Min(15, r0 + 8); mi++)
+                    {
+                        if (GUILayout.Button(manualMouthRow == mi ? $"[{mi}]" : mi.ToString(), GUILayout.Height(22)))
+                        {
+                            manualMouthRow = (manualMouthRow == mi) ? -1 : mi;
+                            SetFaceAtlasRows(GetCurrentAvatarObject(), manualEyeRow, manualMouthRow < 0 ? 0 : manualMouthRow);
+                        }
+                    }
+                    GUILayout.EndHorizontal();
                 }
                 GUILayout.EndVertical();
 
