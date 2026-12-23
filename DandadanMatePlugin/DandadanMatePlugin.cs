@@ -338,6 +338,8 @@ namespace DandadanMatePlugin
         private Texture2D headerBgTex;
         private Texture2D borderStrokeTex;
         private Texture2D speechBubbleTex;
+        private Texture2D speechBubbleTailTex;
+        private bool startupRevealed = false;
         private Texture2D glassesMatCapTex;
         private Dictionary<string, string> sliderTextBufs = new Dictionary<string, string>();
 
@@ -448,12 +450,6 @@ namespace DandadanMatePlugin
             ApplyCursorHeadTracking();
             ApplyAudioSettings();
             UnlockAvatarScaleLimits();
-            if (!cfgMuteStartupSound)
-            {
-                string spath = GetEffectiveStartupAudioPath();
-                if (!string.IsNullOrEmpty(spath))
-                    ShowVoiceBubbleForPath(spath, loadedCustomStartupClip != null ? loadedCustomStartupClip.length : 3.0f);
-            }
             StartCoroutine(RestoreSessionDelayedCo());
             if (cfgHasSavedSitYOffset)
             {
@@ -2919,6 +2915,19 @@ namespace DandadanMatePlugin
             yield return new WaitForSeconds(1.8f);
             ApplySavedSessionOnce("pass2");
             sessionRestored = true;
+            // Let 2 frames run so LateUpdate (coat drape, pose limits, camera FOV) settles before revealing
+            yield return null;
+            yield return null;
+            startupRevealed = true;
+            var avReveal = GetCurrentAvatarObject();
+            if (avReveal != null && !avatarHidden && !hiddenByFullscreen)
+                SetRenderersEnabled(avReveal, true);
+            if (!cfgMuteStartupSound)
+            {
+                string spath = GetEffectiveStartupAudioPath();
+                if (!string.IsNullOrEmpty(spath))
+                    ShowVoiceBubbleForPath(spath, loadedCustomStartupClip != null ? loadedCustomStartupClip.length : 3.0f);
+            }
             string cams = string.Join(", ", FindObjectsByType<Camera>(FindObjectsSortMode.None).Select(c => $"{c.name}(d={c.depth},en={c.enabled})"));
             DandadanBootstrap.Log($"Restored session: win=({cfgSavedWinX},{cfgSavedWinY}) scale={cfgSavedScale:F2} anim={cfgLastAnimName} flatHits={(flatOpacityEffect != null ? flatOpacityEffect.RenderHits : -1)} cams=[{cams}]");
         }
@@ -3024,39 +3033,6 @@ namespace DandadanMatePlugin
                             ApplySitYOffsetDirect(GetSavedSitYOffset(cfgSavedSitClipName));
                     }
                     catch (Exception sex) { DandadanBootstrap.Log($"RestoreSit error: {sex.Message}"); }
-                }
-
-                // Align restored sitting avatar's hips directly onto the taskbar top (work.Bottom) on pass2 so she never floats
-                if (cfgSavedWasSitting && tag == "pass2")
-                {
-                    try
-                    {
-                        var animSit = GetCurrentAvatarAnimator();
-                        if (animSit != null && animSit.isHuman && Camera.main != null)
-                        {
-                            IntPtr hwndSit = GetUnityHwnd();
-                            if (hwndSit != IntPtr.Zero && GetWindowRect(hwndSit, out RECT wrSit) && GetCurrentMonitorInfoEx(out _, out RECT wkSit, out _))
-                            {
-                                Transform hipsT = animSit.GetBoneTransform(HumanBodyBones.Hips);
-                                if (hipsT != null)
-                                {
-                                    int ww = wrSit.Right - wrSit.Left;
-                                    int wh2 = wrSit.Bottom - wrSit.Top;
-                                    float poseOffWorld = !string.IsNullOrEmpty(cfgSavedSitClipName) ? GetSavedSitYOffset(cfgSavedSitClipName) : 0f;
-                                    Vector3 seatWorld = hipsT.position - new Vector3(0f, poseOffWorld, 0f);
-                                    Vector3 sp = Camera.main.WorldToScreenPoint(seatWorld);
-                                    if (sp.z > 0.01f)
-                                    {
-                                        float fromTop = (Camera.main.pixelHeight - sp.y) * ((float)wh2 / Mathf.Max(1, Camera.main.pixelHeight));
-                                        int snapY = Mathf.RoundToInt(wkSit.Bottom - fromTop);
-                                        MoveWindow(hwndSit, wrSit.Left, snapY, ww, wh2, true);
-                                        DandadanBootstrap.Log($"RestoreSitSnap: work.Bottom={wkSit.Bottom} fromTop={fromTop:F1} snapY={snapY}");
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    catch (Exception sex) { DandadanBootstrap.Log($"RestoreSitSnap error: {sex.Message}"); }
                 }
 
                 // Re-apply visual settings after MateEngineX finishes spawning/initializing the avatar
@@ -3886,6 +3862,9 @@ namespace DandadanMatePlugin
 
             var currAvatar = GetCurrentAvatarObject();
             if (currAvatar == null) return;
+            // Keep avatar hidden until backend startup restore (position, scale, pose, AO) is 100% complete
+            if (!startupRevealed)
+                SetRenderersEnabled(currAvatar, false);
             UpdateCameraHeadroom(currAvatar);
 
             var anim = GetCurrentAvatarAnimator();
@@ -4540,9 +4519,64 @@ namespace DandadanMatePlugin
             return speechBubbleTex;
         }
 
+        private Texture2D GetOrCreateSpeechBubbleTailTex()
+        {
+            if (speechBubbleTailTex != null) return speechBubbleTailTex;
+            int w = 40, h = 28;
+            speechBubbleTailTex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            speechBubbleTailTex.wrapMode = TextureWrapMode.Clamp;
+
+            // Downward-pointing triangle (in Unity Texture2D y=0 is BOTTOM tip, y=h-1 is TOP base attached to bubble)
+            float cx = (w - 1) * 0.5f;
+            float tipY = 7f;        // leave 7px bottom glow room
+            float topY = h - 1f;    // flush with bubble bottom
+            float halfBase = 11f;   // 22px wide base
+
+            for (int y = 0; y < h; y++)
+            {
+                float t = Mathf.Clamp01((y - tipY) / Mathf.Max(1f, topY - tipY));
+                float halfSpan = halfBase * t;
+                for (int x = 0; x < w; x++)
+                {
+                    float dx = Mathf.Abs(x - cx);
+                    float nx = (topY - tipY);
+                    float ny = -halfBase;
+                    float nlen = Mathf.Sqrt(nx * nx + ny * ny);
+                    float sideDist = ((dx - halfSpan) * nx) / nlen;
+                    float tipDist = tipY - y;
+                    float dist = (y < tipY)
+                        ? Mathf.Sqrt(dx * dx + tipDist * tipDist)
+                        : sideDist;
+
+                    Color col;
+                    if (dist <= -1.2f)
+                    {
+                        col = new Color(0.08f, 0.10f, 0.14f, 0.94f);
+                    }
+                    else if (dist <= 0.9f)
+                    {
+                        float bt = Mathf.Clamp01((dist + 1.2f) / 2.1f);
+                        col = Color.Lerp(new Color(0.08f, 0.10f, 0.14f, 0.94f), new Color(1f, 1f, 1f, 0.85f), bt);
+                    }
+                    else
+                    {
+                        float g = Mathf.Exp(-Mathf.Pow((dist - 0.9f) / 4.5f, 1.8f)) * 0.50f;
+                        float edgeFade = Mathf.Clamp01(1f - (dist - 0.9f) / 7f);
+                        col = new Color(1f, 1f, 1f, g * edgeFade);
+                    }
+                    // Blend top rows cleanly into the bubble's dark interior so there is zero seam
+                    if (y >= h - 3 && dx < halfBase - 1.5f)
+                        col = new Color(0.08f, 0.10f, 0.14f, 0.94f);
+                    speechBubbleTailTex.SetPixel(x, y, col);
+                }
+            }
+            speechBubbleTailTex.Apply();
+            return speechBubbleTailTex;
+        }
+
         private void DrawSpeechBubble()
         {
-            if (!cfgShowSpeechBubble || speechBubbleTimer <= 0f || string.IsNullOrEmpty(activeSpeechText) || avatarHidden || hiddenByFullscreen)
+            if (!startupRevealed || !cfgShowSpeechBubble || speechBubbleTimer <= 0f || string.IsNullOrEmpty(activeSpeechText) || avatarHidden || hiddenByFullscreen)
                 return;
             var currAvatar = GetCurrentAvatarObject();
             var cam = Camera.main;
@@ -4583,6 +4617,13 @@ namespace DandadanMatePlugin
 
             Rect glowRect = new Rect(bx - glowPadX, by - glowPadY, bw + glowPadX * 2f, bh + glowPadY * 2f);
             GUI.DrawTexture(glowRect, GetOrCreateSpeechBubbleTex());
+
+            // Attached downward triangle pointer aimed directly at the avatar's head
+            float tailW = 28f;
+            float tailH = 19f;
+            float tailCenterX = Mathf.Clamp(sp.x, bx + 22f, bx + bw - 22f);
+            Rect tailRect = new Rect(tailCenterX - tailW * 0.5f, by + bh - 3f, tailW, tailH);
+            GUI.DrawTexture(tailRect, GetOrCreateSpeechBubbleTailTex());
 
             Rect textRect = new Rect(bx + padX, by + padY, innerW + 4f, innerH + 6f);
 
