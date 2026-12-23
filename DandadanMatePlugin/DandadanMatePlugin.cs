@@ -3133,6 +3133,34 @@ namespace DandadanMatePlugin
             return changed;
         }
 
+        private bool IsUserDraggingNow()
+        {
+            var wh = FindFirstObjectByType<AvatarWindowHandler>();
+            return wh != null && GetField(wh, "wasDragging") is bool wd && wd;
+        }
+
+        private float ComputeFallTaskbarY(GameObject av, Animator anim, int winH, int workBottom, string poseName, float fallbackY)
+        {
+            var cam = Camera.main;
+            if (cam == null || av == null || anim == null) return fallbackY;
+            Vector3 seatWorld = av.transform.position;
+            if (anim.isHuman)
+            {
+                Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+                if (hips != null) seatWorld = hips.position;
+            }
+            // Shift seat point down from hip center toward actual sitting contact (~9cm * scale),
+            // plus pose-specific saved SitYOffset (negative = raise avatar -> lower targetY)
+            float sc = Mathf.Max(0.2f, av.transform.lossyScale.y);
+            float poseOff = !string.IsNullOrEmpty(poseName) ? GetSavedSitYOffset(poseName) : 0f;
+            seatWorld.y -= 0.09f * sc;
+            seatWorld.y += poseOff * sc;
+            Vector3 screenPt = cam.WorldToScreenPoint(seatWorld);
+            if (screenPt.z <= 0.01f) return fallbackY;
+            float fromTop = (cam.pixelHeight - screenPt.y) * ((float)winH / Mathf.Max(1, cam.pixelHeight));
+            return workBottom - fromTop;
+        }
+
         private IEnumerator WindowFallAndSplatCo()
         {
             if (fallAnimRunning) yield break;
@@ -3140,127 +3168,145 @@ namespace DandadanMatePlugin
             var av = GetCurrentAvatarObject();
             var anim = GetCurrentAvatarAnimator();
             IntPtr hwnd = GetUnityHwnd();
-            if (av == null || anim == null || hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT wr))
+            Vector3 origScale = av != null ? av.transform.localScale : Vector3.one;
+            string prevSavedAnim = cfgLastAnimName;
+            bool prevSavedCompass = cfgLastAnimIsCompass;
+            try
             {
-                fallAnimRunning = false;
-                yield break;
-            }
+                if (av == null || anim == null || hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT wr))
+                    yield break;
 
-            // 1. Release window sitting + play surprised reaction voice
-            foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
-            {
-                if (wh != null)
-                    wh.GetType().GetMethod("ForceExitWindowSitting", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.Invoke(wh, null);
-            }
-            if (cfgPlayVoiceWithAnim)
-            {
-                string ck = GetActiveCharacterKey();
-                if (ck == "momo") TryPlayWav("vo_hero_dm00_damage*.wav");
-                else if (ck == "okarun" || ck == "turbo") TryPlayWav("vo_hero_do00_damage*.wav");
-            }
-
-            RefreshMateAnimClips(anim);
-            AnimationClip flailClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("DRAGGING", StringComparison.OrdinalIgnoreCase) >= 0);
-            AnimationClip splatClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("WINDOW_LAY", StringComparison.OrdinalIgnoreCase) >= 0)
-                                   ?? cachedMateClips.FirstOrDefault(c => c != null && c.name.Equals("PET_SIT_06", StringComparison.OrdinalIgnoreCase));
-            AnimationClip recoverSit = cachedMateClips.FirstOrDefault(c => c != null && c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
-                                    ?? cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("PET_SIT", StringComparison.OrdinalIgnoreCase) >= 0);
-
-            if (flailClip != null) PlayClipOnMain(flailClip, null, true);
-
-            // Set surprised / flailing expression
-            var proxy = av.GetComponentInChildren<VRM.VRMBlendShapeProxy>();
-            if (proxy != null)
-            {
-                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Sorrow), 1f);
-                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.O), 0.9f);
-            }
-
-            int winW = wr.Right - wr.Left;
-            int winH = wr.Bottom - wr.Top;
-            int winX = wr.Left;
-            float curY = wr.Top;
-
-            // Compute target window top so the avatar's seat lands ON the taskbar top (work.Bottom)
-            float targetY = curY + 280f;
-            if (GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out _))
-            {
-                // Find the avatar's seat position in screen pixels from the window top
-                float seatScreenPxFromTop = winH * 0.79f; // fallback if camera unavailable
-                var cam = Camera.main;
-                if (cam != null)
+                // 1. Release window sitting + play surprised reaction voice
+                foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
                 {
-                    // Use hip bone position as the seat reference point
-                    Vector3 seatWorld = av.transform.position;
-                    if (anim.isHuman)
+                    if (wh != null)
+                        wh.GetType().GetMethod("ForceExitWindowSitting", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.Invoke(wh, null);
+                }
+                if (cfgPlayVoiceWithAnim)
+                {
+                    string ck = GetActiveCharacterKey();
+                    if (ck == "momo") TryPlayWav("vo_hero_dm00_damage*.wav");
+                    else if (ck == "okarun" || ck == "turbo") TryPlayWav("vo_hero_do00_damage*.wav");
+                }
+
+                RefreshMateAnimClips(anim);
+                AnimationClip flailClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("DRAGGING", StringComparison.OrdinalIgnoreCase) >= 0);
+                AnimationClip splatClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("WINDOW_LAY", StringComparison.OrdinalIgnoreCase) >= 0)
+                                       ?? cachedMateClips.FirstOrDefault(c => c != null && c.name.Equals("PET_SIT_06", StringComparison.OrdinalIgnoreCase));
+                AnimationClip recoverSit = cachedMateClips.FirstOrDefault(c => c != null && c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
+                                        ?? cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("PET_SIT", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                if (flailClip != null) PlayClipOnMain(flailClip, null, true);
+                cfgLastAnimName = prevSavedAnim;
+                cfgLastAnimIsCompass = prevSavedCompass;
+
+                // Set surprised / flailing expression
+                var proxy = av.GetComponentInChildren<VRM.VRMBlendShapeProxy>();
+                if (proxy != null)
+                {
+                    proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Sorrow), 1f);
+                    proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.O), 0.9f);
+                }
+
+                // Wait 1 frame so flail pose is active before measuring
+                yield return null;
+                if (av == null || IsUserDraggingNow()) yield break;
+
+                int winW = wr.Right - wr.Left;
+                int winH = wr.Bottom - wr.Top;
+                int winX = wr.Left;
+                float curY = wr.Top;
+
+                bool hasWork = GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out _);
+                float targetY = hasWork
+                    ? ComputeFallTaskbarY(av, anim, winH, work.Bottom, splatClip != null ? splatClip.name : "", curY + 280f)
+                    : curY + 280f;
+
+                if (hasWork)
+                {
+                    DandadanBootstrap.Log($"FallTarget: work.Bottom={work.Bottom} winH={winH} targetY={targetY:F0}");
+                    if (targetY < curY + 80f)
                     {
-                        Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
-                        if (hips != null) seatWorld = hips.position;
-                    }
-                    Vector3 screenPt = cam.WorldToScreenPoint(seatWorld);
-                    if (screenPt.z > 0.01f)
-                    {
-                        // screenPt.y is from bottom; convert to from-top in desktop pixels
-                        float fromTop = (cam.pixelHeight - screenPt.y) * ((float)winH / Mathf.Max(1, cam.pixelHeight));
-                        seatScreenPxFromTop = fromTop;
+                        curY = Mathf.Max(work.Top - winH / 3, targetY - 340f);
+                        MoveWindow(hwnd, winX, Mathf.RoundToInt(curY), winW, winH, true);
                     }
                 }
-                // Position window so seat point hits work.Bottom (taskbar top)
-                targetY = work.Bottom - seatScreenPxFromTop;
-                DandadanBootstrap.Log($"FallTarget: work.Bottom={work.Bottom} seatPxFromTop={seatScreenPxFromTop:F1} winH={winH} targetY={targetY:F0}");
-                if (targetY < curY + 80f)
+
+                // 2. Gravity freefall down to the taskbar
+                float vy = 120f;
+                float gravity = 4200f;
+                float fallTime = 0f;
+                while (curY < targetY && fallTime < 1.2f)
                 {
-                    // If testing while already on the taskbar, lift up first so you can see the full fall & splat!
-                    curY = Mathf.Max(work.Top + 40, targetY - 340f);
+                    if (av == null || IsUserDraggingNow()) yield break;
+                    float dt = Mathf.Min(Time.deltaTime, 0.05f);
+                    fallTime += dt;
+                    vy += gravity * dt;
+                    curY = Mathf.Min(targetY, curY + vy * dt);
                     MoveWindow(hwnd, winX, Mathf.RoundToInt(curY), winW, winH, true);
+                    yield return null;
+                }
+                MoveWindow(hwnd, winX, Mathf.RoundToInt(targetY), winW, winH, true);
+
+                // 3. SPLAT on taskbar! Re-measure after splat pose takes effect so she lands cleanly on taskbar top
+                if (splatClip != null) PlayClipOnMain(splatClip, null, true);
+                cfgLastAnimName = prevSavedAnim;
+                cfgLastAnimIsCompass = prevSavedCompass;
+                yield return null;
+                if (av == null || IsUserDraggingNow()) yield break;
+                if (hasWork && splatClip != null)
+                {
+                    float splatY = ComputeFallTaskbarY(av, anim, winH, work.Bottom, splatClip.name, targetY);
+                    MoveWindow(hwnd, winX, Mathf.RoundToInt(splatY), winW, winH, true);
+                }
+
+                origScale = av.transform.localScale;
+                float splatDur = 0.28f;
+                float st = 0f;
+                while (st < splatDur)
+                {
+                    if (av == null || IsUserDraggingNow()) yield break;
+                    st += Time.deltaTime;
+                    float u = Mathf.Clamp01(st / splatDur);
+                    float squash = Mathf.Sin(u * 3.14159265f) * Mathf.Exp(-u * 1.4f);
+                    float sx = 1f + 0.28f * squash;
+                    float sy = 1f - 0.32f * squash;
+                    av.transform.localScale = new Vector3(origScale.x * sx, origScale.y * sy, origScale.z * sx);
+                    yield return null;
+                }
+                av.transform.localScale = origScale;
+
+                // Hold dizzy splat briefly on the taskbar
+                float hold = 0f;
+                while (hold < 0.75f)
+                {
+                    if (av == null || IsUserDraggingNow()) yield break;
+                    hold += Time.deltaTime;
+                    yield return null;
+                }
+
+                // 4. Recover into a neat sitting pose on the taskbar + re-align for the sit pose
+                if (proxy != null)
+                {
+                    proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Sorrow), 0f);
+                    proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.O), 0f);
+                }
+                if (recoverSit != null)
+                {
+                    PlayClipOnMain(recoverSit, null, true);
+                    yield return null;
+                    if (av != null && !IsUserDraggingNow() && hasWork)
+                    {
+                        float sitY = ComputeFallTaskbarY(av, anim, winH, work.Bottom, recoverSit.name, targetY);
+                        MoveWindow(hwnd, winX, Mathf.RoundToInt(sitY), winW, winH, true);
+                    }
                 }
             }
-
-            // 2. Gravity freefall down to the taskbar
-            float vy = 120f;
-            float gravity = 4200f;
-            float fallTime = 0f;
-            while (curY < targetY && fallTime < 1.2f)
+            finally
             {
-                float dt = Mathf.Min(Time.deltaTime, 0.05f);
-                fallTime += dt;
-                vy += gravity * dt;
-                curY = Mathf.Min(targetY, curY + vy * dt);
-                MoveWindow(hwnd, winX, Mathf.RoundToInt(curY), winW, winH, true);
-                yield return null;
+                if (av != null) av.transform.localScale = origScale;
+                fallAnimRunning = false;
             }
-            MoveWindow(hwnd, winX, Mathf.RoundToInt(targetY), winW, winH, true);
-
-            // 3. SPLAT on taskbar! Sprawled pose + bouncy squash-and-stretch
-            if (splatClip != null) PlayClipOnMain(splatClip, null, true);
-            Vector3 origScale = av.transform.localScale;
-            float splatDur = 0.28f;
-            float st = 0f;
-            while (st < splatDur)
-            {
-                st += Time.deltaTime;
-                float u = Mathf.Clamp01(st / splatDur);
-                // Fast squash to (1.24, 0.72) then elastic rebound back to (1, 1)
-                float squash = Mathf.Sin(u * 3.14159265f) * Mathf.Exp(-u * 1.4f);
-                float sx = 1f + 0.28f * squash;
-                float sy = 1f - 0.32f * squash;
-                av.transform.localScale = new Vector3(origScale.x * sx, origScale.y * sy, origScale.z * sx);
-                yield return null;
-            }
-            av.transform.localScale = origScale;
-
-            // Hold dizzy splat briefly on the taskbar
-            yield return new WaitForSeconds(0.75f);
-
-            // 4. Recover into a neat sitting pose on the taskbar + clear face expression
-            if (proxy != null)
-            {
-                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Sorrow), 0f);
-                proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.O), 0f);
-            }
-            if (recoverSit != null) PlayClipOnMain(recoverSit, null, true);
-
-            fallAnimRunning = false;
         }
 
         private IEnumerator RestoreSessionDelayedCo()
@@ -4756,8 +4802,8 @@ namespace DandadanMatePlugin
                     float spread = cfgModelStandArmSpread.TryGetValue(mk, out float sv) ? sv : 0f;
                     if (Mathf.Abs(spread) > 0.01f)
                     {
-                        // ponytail: rotate upper arms outward around camera forward axis (positive = arms away from body)
-                        Vector3 fwd = Camera.main != null ? Camera.main.transform.forward : Vector3.forward;
+                        // Rotate upper arms outward around the avatar's own forward axis (positive = arms away from body)
+                        Vector3 fwd = currAvatar.transform.forward;
                         Transform la = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);
                         Transform ra = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
                         if (la != null) la.rotation = Quaternion.AngleAxis(-spread, fwd) * la.rotation;
