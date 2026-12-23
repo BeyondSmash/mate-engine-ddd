@@ -306,6 +306,9 @@ namespace DandadanMatePlugin
         private Dictionary<string, float> cfgPerSitLArm = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgPerSitRArm = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, bool> cfgPerSitClip = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, bool> cfgPerSitLockHead = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, bool> cfgPerSitLockLFoot = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, bool> cfgPerSitLockRFoot = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelHeadMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelSpineMaxRot = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgModelHeadPitch = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -691,6 +694,24 @@ namespace DandadanMatePlugin
                                 string pk = k.Substring("SitClip_".Length).Trim();
                                 if (!string.IsNullOrEmpty(pk)) cfgPerSitClip[pk] = scVal;
                             }
+                            else if (k.StartsWith("SitLockHead_", StringComparison.OrdinalIgnoreCase) &&
+                                bool.TryParse(v, out bool slhVal))
+                            {
+                                string pk = k.Substring("SitLockHead_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitLockHead[pk] = slhVal;
+                            }
+                            else if (k.StartsWith("SitLockLFoot_", StringComparison.OrdinalIgnoreCase) &&
+                                bool.TryParse(v, out bool sllfVal))
+                            {
+                                string pk = k.Substring("SitLockLFoot_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitLockLFoot[pk] = sllfVal;
+                            }
+                            else if (k.StartsWith("SitLockRFoot_", StringComparison.OrdinalIgnoreCase) &&
+                                bool.TryParse(v, out bool slrfVal))
+                            {
+                                string pk = k.Substring("SitLockRFoot_".Length).Trim();
+                                if (!string.IsNullOrEmpty(pk)) cfgPerSitLockRFoot[pk] = slrfVal;
+                            }
                             else if (k.StartsWith("SitDepthZ_", StringComparison.OrdinalIgnoreCase) &&
                                 float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float dzVal))
                             {
@@ -865,6 +886,12 @@ namespace DandadanMatePlugin
                     if (Mathf.Abs(kv.Value) > 0.01f) lines.Add($"SitRArm_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitClip.OrderBy(x => x.Key))
                     lines.Add($"SitClip_{kv.Key}={kv.Value}");
+                foreach (var kv in cfgPerSitLockHead.OrderBy(x => x.Key))
+                    if (kv.Value) lines.Add($"SitLockHead_{kv.Key}=True");
+                foreach (var kv in cfgPerSitLockLFoot.OrderBy(x => x.Key))
+                    if (kv.Value) lines.Add($"SitLockLFoot_{kv.Key}=True");
+                foreach (var kv in cfgPerSitLockRFoot.OrderBy(x => x.Key))
+                    if (kv.Value) lines.Add($"SitLockRFoot_{kv.Key}=True");
                 foreach (var kv in cfgPerSitDepthZ.OrderBy(x => x.Key))
                     if (Mathf.Abs(kv.Value) > 0.0005f) lines.Add($"SitDepthZ_{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}");
                 foreach (var kv in cfgPerSitDepthYaw.OrderBy(x => x.Key))
@@ -4371,6 +4398,28 @@ namespace DandadanMatePlugin
                         var b = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
                         if (b != null) b.rotation = Quaternion.AngleAxis(raDeg, axis) * b.rotation;
                     }
+                    // Per-pose motion locks (stop unnatural head bobbing or foot kicking/twisting on specific sit poses)
+                    if (cfgPerSitLockHead.TryGetValue(activeSitClipKey, out bool lockH) && lockH)
+                    {
+                        var nk = anim.GetBoneTransform(HumanBodyBones.Neck);
+                        var hd = anim.GetBoneTransform(HumanBodyBones.Head);
+                        if (nk != null) nk.localRotation = Quaternion.identity;
+                        if (hd != null) hd.localRotation = Quaternion.identity;
+                    }
+                    if (cfgPerSitLockLFoot.TryGetValue(activeSitClipKey, out bool lockLF) && lockLF)
+                    {
+                        var lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                        var lt = anim.GetBoneTransform(HumanBodyBones.LeftToes);
+                        if (lf != null) lf.localRotation = Quaternion.identity;
+                        if (lt != null) lt.localRotation = Quaternion.identity;
+                    }
+                    if (cfgPerSitLockRFoot.TryGetValue(activeSitClipKey, out bool lockRF) && lockRF)
+                    {
+                        var rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+                        var rt = anim.GetBoneTransform(HumanBodyBones.RightToes);
+                        if (rf != null) rf.localRotation = Quaternion.identity;
+                        if (rt != null) rt.localRotation = Quaternion.identity;
+                    }
                 }
                 catch { }
             }
@@ -5095,6 +5144,18 @@ namespace DandadanMatePlugin
                         if (DrawSlider("Sit L-Arm", ref laV, -45f, 45f, 0f)) { SetSavedSitBone(cfgPerSitLArm, activeSitClipKey, laV); SaveConfig(); }
                         float raV = GetSavedSitBone(cfgPerSitRArm, activeSitClipKey);
                         if (DrawSlider("Sit R-Arm", ref raV, -45f, 45f, 0f)) { SetSavedSitBone(cfgPerSitRArm, activeSitClipKey, raV); SaveConfig(); }
+
+                        GUILayout.BeginHorizontal();
+                        bool curLH = cfgPerSitLockHead.TryGetValue(activeSitClipKey, out bool lh0) && lh0;
+                        bool newLH = GUILayout.Toggle(curLH, " Lock Head");
+                        if (newLH != curLH) { cfgPerSitLockHead[activeSitClipKey] = newLH; SaveConfig(); }
+                        bool curLLF = cfgPerSitLockLFoot.TryGetValue(activeSitClipKey, out bool llf0) && llf0;
+                        bool newLLF = GUILayout.Toggle(curLLF, " Lock L-Foot");
+                        if (newLLF != curLLF) { cfgPerSitLockLFoot[activeSitClipKey] = newLLF; SaveConfig(); }
+                        bool curLRF = cfgPerSitLockRFoot.TryGetValue(activeSitClipKey, out bool lrf0) && lrf0;
+                        bool newLRF = GUILayout.Toggle(curLRF, " Lock R-Foot");
+                        if (newLRF != curLRF) { cfgPerSitLockRFoot[activeSitClipKey] = newLRF; SaveConfig(); }
+                        GUILayout.EndHorizontal();
                     }
                 }
                 bool clipPose = GetSavedSitClip(activeSitClipKey);
