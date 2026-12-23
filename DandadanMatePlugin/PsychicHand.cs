@@ -260,9 +260,9 @@ namespace DandadanMatePlugin
             return new Texture2D(w, h, TextureFormat.RGBA32, false, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, hideFlags = HideFlags.HideAndDontSave };
         }
 
-        private static readonly Color Deep = new Color(0.08f, 0.76f, 0.62f);  // seafoam body
-        private static readonly Color Mint = new Color(0.42f, 1.00f, 0.88f);  // #6BFFDF
-        private static readonly Color Pale = new Color(0.88f, 1.00f, 0.97f);  // bright luminous inner rim
+        private static readonly Color Deep = new Color(0.06f, 0.72f, 0.58f);  // rich seafoam glass body
+        private static readonly Color Mint = new Color(0.28f, 1.00f, 0.85f);  // outer halo & edge glow colour
+        private static readonly Color RimPeak = new Color(0.46f, 1.00f, 0.89f); // slightly brighter inner rim that melts into Mint
 
         private static float Step(float a, float b, float x) { return Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((x - a) / (b - a))); }
 
@@ -275,14 +275,14 @@ namespace DandadanMatePlugin
                 {
                     float dx = (x + 0.5f) / s * 2f - 1f, dy = (y + 0.5f) / s * 2f - 1f;
                     float r = Mathf.Sqrt(dx * dx + dy * dy);
-                    // Pronounced inner Fresnel rim band while keeping center glass translucent
-                    float soft = Step(0.30f, 0.86f, r);
-                    float rim = Step(0.68f, 0.91f, r);
-                    float coreEdge = Step(0.86f, 0.96f, r);
-                    Color c = Color.Lerp(Color.Lerp(Deep, Mint, soft), Pale, rim);
-                    c = Color.Lerp(c, Color.white, coreEdge * 0.45f);
-                    c.a = Mathf.Lerp(fill, fill + (1f - fill) * 0.64f, soft);
-                    c.a = Mathf.Lerp(c.a, 1.0f, rim);
+                    // Inner rim rises to luminous Mint/RimPeak then blends directly into the outer halo's Mint colour at the edge
+                    float soft = Step(0.32f, 0.86f, r);
+                    float rim = Step(0.72f, 0.90f, r);
+                    float outerEdge = Step(0.90f, 0.98f, r);
+                    Color c = Color.Lerp(Color.Lerp(Deep, Mint, soft), RimPeak, rim);
+                    c = Color.Lerp(c, Mint, outerEdge);
+                    c.a = Mathf.Lerp(fill, fill + (1f - fill) * 0.58f, soft);
+                    c.a = Mathf.Lerp(c.a, 0.96f, rim);
                     px[y * s + x] = c;
                 }
             tex.SetPixels(px);
@@ -344,7 +344,7 @@ namespace DandadanMatePlugin
                     stroke(new Vector2(fx[f] - 0.05f, z), new Vector2(fx[f], z - 0.018f), new Vector2(fx[f] + 0.05f, z));
 
             var px = new Color[w * h];
-            for (int i = 0; i < px.Length; i++) px[i] = new Color(Pale.r, Pale.g, Pale.b, a[i]);
+            for (int i = 0; i < px.Length; i++) px[i] = new Color(RimPeak.r, RimPeak.g, RimPeak.b, a[i]);
             var tex = NewTexture(w, h);
             tex.SetPixels(px);
             tex.Apply(false, true);

@@ -232,27 +232,11 @@ namespace DandadanMatePlugin
         private bool appliedPassthroughExStyle = false;
         private float passthroughToastTimer = 0f;
         private string passthroughToastText = "";
-        private struct SavedGhostMatState
-        {
-            public Color color;
-            public Color shadeColor;
-            public Color emissionColor;
-            public Color outlineColor;
-            public float outlineWidthMode;
-            public float outlineWidth;
-            public float outlineColorMode;
-            public float blendMode;
-            public float srcBlend;
-            public float dstBlend;
-            public float zWrite;
-            public int renderQueue;
-            public bool kwAlphaTest;
-            public bool kwAlphaBlend;
-            public bool kwOutlineWorld;
-            public bool kwOutlineScreen;
-            public bool kwOutlineFixed;
-        }
-        private readonly Dictionary<Material, SavedGhostMatState> savedGhostMats = new Dictionary<Material, SavedGhostMatState>();
+        private readonly Dictionary<Renderer, Material[]> savedGhostOrigMats = new Dictionary<Renderer, Material[]>();
+        private readonly List<GameObject> ghostOutlineClones = new List<GameObject>();
+        private int ghostCloneAvatarId = 0;
+        private Material ghostDepthOnlyMat;
+        private Material ghostWhiteOutlineMat;
         private float cfgCoatLapLift = 0.85f;
         private float cfgMinAvatarScale = 0.08f;
         private float cfgMaxAvatarScale = 3.0f;
@@ -3433,8 +3417,11 @@ namespace DandadanMatePlugin
                             if (!string.IsNullOrEmpty(cfgSavedSitClipName))
                             {
                                 RefreshMateAnimClips(anim);
-                                var sitClip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgSavedSitClipName, StringComparison.OrdinalIgnoreCase));
-                                DandadanBootstrap.Log($"RestoreSit[{tag}]: clip='{cfgSavedSitClipName}' found={(sitClip != null)} clipsCount={cachedMateClips.Count}");
+                                var sitClip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgSavedSitClipName, StringComparison.OrdinalIgnoreCase))
+                                           ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf(cfgSavedSitClipName, StringComparison.OrdinalIgnoreCase) >= 0)
+                                           ?? cachedMateClips.FirstOrDefault(c => c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
+                                           ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf("PET_SIT", StringComparison.OrdinalIgnoreCase) >= 0);
+                                DandadanBootstrap.Log($"RestoreSit[{tag}]: req='{cfgSavedSitClipName}' resolved='{(sitClip != null ? sitClip.name : "null")}' clipsCount={cachedMateClips.Count}");
                                 if (sitClip != null)
                                 {
                                     PlayClipOnMain(sitClip, null, true);
@@ -5166,93 +5153,145 @@ namespace DandadanMatePlugin
             return true;
         }
 
+        private void EnsureGhostOutlineMaterials()
+        {
+            if (ghostDepthOnlyMat == null)
+            {
+                Shader sh = Shader.Find("Hidden/Internal-Colored");
+                if (sh != null)
+                {
+                    ghostDepthOnlyMat = new Material(sh) { hideFlags = HideFlags.HideAndDontSave };
+                    ghostDepthOnlyMat.SetInt("_SrcBlend", 0); // Zero
+                    ghostDepthOnlyMat.SetInt("_DstBlend", 1); // One
+                    ghostDepthOnlyMat.SetInt("_Cull", 2);     // Back
+                    ghostDepthOnlyMat.SetInt("_ZWrite", 1);
+                    ghostDepthOnlyMat.SetInt("_ZTest", 4);    // LessEqual
+                    ghostDepthOnlyMat.renderQueue = 2998;
+                }
+            }
+            if (ghostWhiteOutlineMat == null)
+            {
+                Shader mtoon = Shader.Find("VRM/MToon");
+                if (mtoon != null)
+                {
+                    ghostWhiteOutlineMat = new Material(mtoon) { hideFlags = HideFlags.HideAndDontSave };
+                    ghostWhiteOutlineMat.SetFloat("_BlendMode", 0f);        // Opaque (so outline alpha = 1.0!)
+                    ghostWhiteOutlineMat.SetFloat("_SrcBlend", 1f);
+                    ghostWhiteOutlineMat.SetFloat("_DstBlend", 0f);
+                    ghostWhiteOutlineMat.SetFloat("_ZWrite", 0f);
+                    ghostWhiteOutlineMat.SetFloat("_CullMode", 1f);         // Front-culled (interior rejected by 2998 depth!)
+                    ghostWhiteOutlineMat.SetColor("_Color", Color.white);
+                    ghostWhiteOutlineMat.SetColor("_ShadeColor", Color.white);
+                    ghostWhiteOutlineMat.SetColor("_EmissionColor", Color.white);
+                    ghostWhiteOutlineMat.SetFloat("_OutlineWidthMode", 2f); // ScreenCoordinates
+                    ghostWhiteOutlineMat.SetFloat("_OutlineWidth", 0.55f);
+                    ghostWhiteOutlineMat.SetFloat("_OutlineColorMode", 0f); // FixedColor
+                    ghostWhiteOutlineMat.SetColor("_OutlineColor", Color.white);
+                    ghostWhiteOutlineMat.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
+                    ghostWhiteOutlineMat.EnableKeyword("MTOON_OUTLINE_COLOR_FIXED");
+                    ghostWhiteOutlineMat.renderQueue = 2999;
+                }
+            }
+        }
+
+        private void ClearGhostOutlineClones()
+        {
+            for (int i = 0; i < ghostOutlineClones.Count; i++)
+                if (ghostOutlineClones[i] != null) Destroy(ghostOutlineClones[i]);
+            ghostOutlineClones.Clear();
+            ghostCloneAvatarId = 0;
+        }
+
         private void SetHoverGhostMaterials(GameObject currAvatar, bool enable)
         {
-            if (hoverGhostActive == enable && (!enable || savedGhostMats.Count > 0)) return;
+            if (hoverGhostActive == enable && (!enable || savedGhostOrigMats.Count > 0)) return;
             hoverGhostActive = enable;
 
             if (!enable)
             {
-                foreach (var kv in savedGhostMats)
+                foreach (var kv in savedGhostOrigMats)
                 {
-                    var m = kv.Key;
-                    if (m == null) continue;
-                    var s = kv.Value;
-                    if (m.HasProperty("_Color")) m.SetColor("_Color", s.color);
-                    if (m.HasProperty("_ShadeColor")) m.SetColor("_ShadeColor", s.shadeColor);
-                    if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", s.emissionColor);
-                    if (m.HasProperty("_OutlineColor")) m.SetColor("_OutlineColor", s.outlineColor);
-                    if (m.HasProperty("_OutlineWidthMode")) m.SetFloat("_OutlineWidthMode", s.outlineWidthMode);
-                    if (m.HasProperty("_OutlineWidth")) m.SetFloat("_OutlineWidth", s.outlineWidth);
-                    if (m.HasProperty("_OutlineColorMode")) m.SetFloat("_OutlineColorMode", s.outlineColorMode);
-                    if (m.HasProperty("_BlendMode")) m.SetFloat("_BlendMode", s.blendMode);
-                    if (m.HasProperty("_SrcBlend")) m.SetFloat("_SrcBlend", s.srcBlend);
-                    if (m.HasProperty("_DstBlend")) m.SetFloat("_DstBlend", s.dstBlend);
-                    if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", s.zWrite);
-                    m.renderQueue = s.renderQueue;
-                    if (s.kwAlphaTest) m.EnableKeyword("_ALPHATEST_ON"); else m.DisableKeyword("_ALPHATEST_ON");
-                    if (s.kwAlphaBlend) m.EnableKeyword("_ALPHABLEND_ON"); else m.DisableKeyword("_ALPHABLEND_ON");
-                    if (s.kwOutlineWorld) m.EnableKeyword("MTOON_OUTLINE_WIDTH_WORLD"); else m.DisableKeyword("MTOON_OUTLINE_WIDTH_WORLD");
-                    if (s.kwOutlineScreen) m.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN"); else m.DisableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
-                    if (s.kwOutlineFixed) m.EnableKeyword("MTOON_OUTLINE_COLOR_FIXED"); else m.DisableKeyword("MTOON_OUTLINE_COLOR_FIXED");
+                    if (kv.Key != null && kv.Value != null)
+                        kv.Key.sharedMaterials = kv.Value;
                 }
-                savedGhostMats.Clear();
+                savedGhostOrigMats.Clear();
+                for (int i = 0; i < ghostOutlineClones.Count; i++)
+                    if (ghostOutlineClones[i] != null) ghostOutlineClones[i].SetActive(false);
                 return;
             }
 
             if (currAvatar == null) return;
+            EnsureGhostOutlineMaterials();
+            if (ghostDepthOnlyMat == null || ghostWhiteOutlineMat == null) return;
+
+            int avId = currAvatar.GetInstanceID();
+            bool needBuildClones = (ghostCloneAvatarId != avId || ghostOutlineClones.Count == 0);
+            if (needBuildClones)
+            {
+                ClearGhostOutlineClones();
+                ghostCloneAvatarId = avId;
+            }
+
+            int idx = 0;
             foreach (var r in currAvatar.GetComponentsInChildren<Renderer>(true))
             {
-                if (r == null || IsShadowMesh(r)) continue;
-                var mats = r.sharedMaterials;
-                if (mats == null) continue;
-                for (int i = 0; i < mats.Length; i++)
-                {
-                    var m = mats[i];
-                    if (m == null) continue;
-                    if (!savedGhostMats.ContainsKey(m))
-                    {
-                        savedGhostMats[m] = new SavedGhostMatState
-                        {
-                            color = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white,
-                            shadeColor = m.HasProperty("_ShadeColor") ? m.GetColor("_ShadeColor") : Color.white,
-                            emissionColor = m.HasProperty("_EmissionColor") ? m.GetColor("_EmissionColor") : Color.black,
-                            outlineColor = m.HasProperty("_OutlineColor") ? m.GetColor("_OutlineColor") : Color.black,
-                            outlineWidthMode = m.HasProperty("_OutlineWidthMode") ? m.GetFloat("_OutlineWidthMode") : 0f,
-                            outlineWidth = m.HasProperty("_OutlineWidth") ? m.GetFloat("_OutlineWidth") : 0f,
-                            outlineColorMode = m.HasProperty("_OutlineColorMode") ? m.GetFloat("_OutlineColorMode") : 0f,
-                            blendMode = m.HasProperty("_BlendMode") ? m.GetFloat("_BlendMode") : 0f,
-                            srcBlend = m.HasProperty("_SrcBlend") ? m.GetFloat("_SrcBlend") : 1f,
-                            dstBlend = m.HasProperty("_DstBlend") ? m.GetFloat("_DstBlend") : 0f,
-                            zWrite = m.HasProperty("_ZWrite") ? m.GetFloat("_ZWrite") : 1f,
-                            renderQueue = m.renderQueue,
-                            kwAlphaTest = m.IsKeywordEnabled("_ALPHATEST_ON"),
-                            kwAlphaBlend = m.IsKeywordEnabled("_ALPHABLEND_ON"),
-                            kwOutlineWorld = m.IsKeywordEnabled("MTOON_OUTLINE_WIDTH_WORLD"),
-                            kwOutlineScreen = m.IsKeywordEnabled("MTOON_OUTLINE_WIDTH_SCREEN"),
-                            kwOutlineFixed = m.IsKeywordEnabled("MTOON_OUTLINE_COLOR_FIXED"),
-                        };
-                    }
-                    // 0% opacity transparent fill (retaining depth write to occlude interior lines) + crisp white silhouette stroke
-                    if (m.HasProperty("_BlendMode")) m.SetFloat("_BlendMode", 2f);
-                    if (m.HasProperty("_SrcBlend")) m.SetFloat("_SrcBlend", 5f);  // SrcAlpha
-                    if (m.HasProperty("_DstBlend")) m.SetFloat("_DstBlend", 10f); // OneMinusSrcAlpha
-                    if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", 1f);
-                    if (m.HasProperty("_Color")) m.SetColor("_Color", new Color(1f, 1f, 1f, 0f));
-                    if (m.HasProperty("_ShadeColor")) m.SetColor("_ShadeColor", new Color(1f, 1f, 1f, 0f));
-                    if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", Color.black);
-                    m.DisableKeyword("_ALPHATEST_ON");
-                    m.EnableKeyword("_ALPHABLEND_ON");
+                if (r == null || !r.enabled || IsShadowMesh(r)) continue;
+                string rn = r.gameObject.name.ToLowerInvariant();
+                if (rn.Contains("blink") || rn.Contains("ghostoutline")) continue;
+                var orig = r.sharedMaterials;
+                if (orig == null || orig.Length == 0) continue;
 
-                    if (m.HasProperty("_OutlineWidthMode")) m.SetFloat("_OutlineWidthMode", 2f); // ScreenCoordinates
-                    if (m.HasProperty("_OutlineWidth")) m.SetFloat("_OutlineWidth", 0.28f);
-                    if (m.HasProperty("_OutlineColorMode")) m.SetFloat("_OutlineColorMode", 0f); // FixedColor
-                    if (m.HasProperty("_OutlineColor")) m.SetColor("_OutlineColor", Color.white);
-                    m.DisableKeyword("MTOON_OUTLINE_WIDTH_WORLD");
-                    m.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
-                    m.EnableKeyword("MTOON_OUTLINE_COLOR_FIXED");
+                if (!savedGhostOrigMats.ContainsKey(r))
+                    savedGhostOrigMats[r] = orig;
+
+                // 1. Replace main renderer materials with depth-only pass (0% opacity fill + full depth occlusion)
+                var depthArr = new Material[orig.Length];
+                for (int i = 0; i < orig.Length; i++) depthArr[i] = ghostDepthOnlyMat;
+                r.sharedMaterials = depthArr;
+
+                // 2. Twin outline renderer sharing exact skeleton/mesh, drawing crisp solid white silhouette at queue 2999
+                if (needBuildClones)
+                {
+                    var outlineArr = new Material[orig.Length];
+                    for (int i = 0; i < orig.Length; i++) outlineArr[i] = ghostWhiteOutlineMat;
+
+                    if (r is SkinnedMeshRenderer smr && smr.sharedMesh != null)
+                    {
+                        var go = new GameObject($"DandadanGhostOutline_{idx++}");
+                        go.transform.SetParent(smr.transform.parent, false);
+                        go.transform.localPosition = smr.transform.localPosition;
+                        go.transform.localRotation = smr.transform.localRotation;
+                        go.transform.localScale = smr.transform.localScale;
+                        var clone = go.AddComponent<SkinnedMeshRenderer>();
+                        clone.sharedMesh = smr.sharedMesh;
+                        clone.bones = smr.bones;
+                        clone.rootBone = smr.rootBone;
+                        clone.updateWhenOffscreen = true;
+                        clone.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        clone.receiveShadows = false;
+                        clone.sharedMaterials = outlineArr;
+                        ghostOutlineClones.Add(go);
+                    }
+                    else if (r is MeshRenderer mr)
+                    {
+                        var mf = r.GetComponent<MeshFilter>();
+                        if (mf != null && mf.sharedMesh != null)
+                        {
+                            var go = new GameObject($"DandadanGhostOutline_{idx++}");
+                            go.transform.SetParent(mr.transform, false);
+                            go.AddComponent<MeshFilter>().sharedMesh = mf.sharedMesh;
+                            var clone = go.AddComponent<MeshRenderer>();
+                            clone.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                            clone.receiveShadows = false;
+                            clone.sharedMaterials = outlineArr;
+                            ghostOutlineClones.Add(go);
+                        }
+                    }
                 }
             }
+
+            for (int i = 0; i < ghostOutlineClones.Count; i++)
+                if (ghostOutlineClones[i] != null) ghostOutlineClones[i].SetActive(true);
         }
 
         private void UpdateHoverGhostAndPassthrough(GameObject currAvatar)
