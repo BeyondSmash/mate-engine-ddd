@@ -194,7 +194,7 @@ namespace DandadanMatePlugin
         private float cfgRimReach = 0.15f;
         private float cfgRimSharpness = 4.0f;
         // Dynamic Ambient Occlusion (PostProcessing SAO — works with Ultra MSAA!)
-        private bool cfgEnableDynamicAO = true;
+        private bool cfgEnableDynamicAO = false;
         private int cfgAOMode = 1; // 1 = SAO (MSAA-compatible, default!), 0 = MSVO (non-MSAA only)
         private float cfgAOIntensity = 1.8f;
         private float cfgAOThickness = 2.0f;
@@ -3349,6 +3349,115 @@ namespace DandadanMatePlugin
             }
         }
 
+        private struct CoatChain
+        {
+            public Transform j1, j2, j3;
+            public float scale;
+            public bool isLeft;
+        }
+        private int coatCacheAvatarId = 0;
+        private List<CoatChain> coatChains = new List<CoatChain>();
+        private float smoothCoatPitchL = 0f;
+        private float smoothCoatPitchR = 0f;
+
+        private void UpdateCoatLapDrape(GameObject currAvatar, Animator anim)
+        {
+            if (currAvatar == null || anim == null || !anim.isHuman) return;
+            int id = currAvatar.GetInstanceID();
+            if (id != coatCacheAvatarId)
+            {
+                coatCacheAvatarId = id;
+                coatChains.Clear();
+                smoothCoatPitchL = 0f;
+                smoothCoatPitchR = 0f;
+
+                var map = new Dictionary<string, Transform>(StringComparer.Ordinal);
+                foreach (var t in currAvatar.GetComponentsInChildren<Transform>(true))
+                {
+                    if (!map.ContainsKey(t.name))
+                        map[t.name] = t;
+                }
+
+                var specs = new (string prefix, float scale, bool isLeft)[]
+                {
+                    ("Coat_LA", 1.00f, true),
+                    ("Coat_LB", 1.00f, true),
+                    ("Coat_LC", 0.80f, true),
+                    ("Coat_LD", 0.45f, true),
+                    ("Coat_RA", 1.00f, false),
+                    ("Coat_RB", 1.00f, false),
+                    ("Coat_RC", 0.80f, false),
+                    ("Coat_RD", 0.45f, false),
+                };
+
+                var managedRoots = new HashSet<Transform>();
+                foreach (var s in specs)
+                {
+                    map.TryGetValue(s.prefix + "1", out var j1);
+                    map.TryGetValue(s.prefix + "2", out var j2);
+                    map.TryGetValue(s.prefix + "3", out var j3);
+                    if (j1 != null || j2 != null || j3 != null)
+                    {
+                        coatChains.Add(new CoatChain { j1 = j1, j2 = j2, j3 = j3, scale = s.scale, isLeft = s.isLeft });
+                        if (j1 != null) managedRoots.Add(j1);
+                    }
+                }
+
+                // Detach these front coat roots from VRMSpringBone so SpringBones don't fight the smooth lap drape
+                if (managedRoots.Count > 0)
+                {
+                    try
+                    {
+                        foreach (var sb in currAvatar.GetComponentsInChildren<VRM.VRMSpringBone>(true))
+                        {
+                            if (sb == null || sb.RootBones == null) continue;
+                            int removed = sb.RootBones.RemoveAll(r => r != null && managedRoots.Contains(r));
+                            if (removed > 0)
+                            {
+                                var setupM = sb.GetType().GetMethod("Setup", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                if (setupM != null)
+                                {
+                                    var ps = setupM.GetParameters();
+                                    if (ps.Length == 0) setupM.Invoke(sb, null);
+                                    else if (ps.Length == 1 && ps[0].ParameterType == typeof(bool)) setupM.Invoke(sb, new object[] { false });
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    DandadanBootstrap.Log($"CoatLapDrape: wired {coatChains.Count} chains on {currAvatar.name}");
+                }
+            }
+
+            if (coatChains.Count == 0) return;
+
+            var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            var lLeg = anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+            var rLeg = anim.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+            if (hips == null || lLeg == null || rLeg == null) return;
+
+            Vector3 lDir = hips.InverseTransformDirection(lLeg.TransformDirection(Vector3.down));
+            Vector3 rDir = hips.InverseTransformDirection(rLeg.TransformDirection(Vector3.down));
+            float lPitch = Mathf.Atan2(lDir.z, -lDir.y) * 57.2957795f;
+            float rPitch = Mathf.Atan2(rDir.z, -rDir.y) * 57.2957795f;
+
+            float targetL = Mathf.Clamp(lPitch - 6f, 0f, 95f);
+            float targetR = Mathf.Clamp(rPitch - 6f, 0f, 95f);
+            float dt = Mathf.Clamp(Time.deltaTime * 18f, 0.05f, 1f);
+            smoothCoatPitchL = Mathf.Lerp(smoothCoatPitchL, targetL, dt);
+            smoothCoatPitchR = Mathf.Lerp(smoothCoatPitchR, targetR, dt);
+
+            for (int i = 0; i < coatChains.Count; i++)
+            {
+                var c = coatChains[i];
+                float amt = (c.isLeft ? smoothCoatPitchL : smoothCoatPitchR) * c.scale;
+                // Smooth 3-joint curve: gentle waist tilt (22%) -> upper-thigh curve (38%) -> lap hem (42%)
+                if (c.j1 != null) c.j1.localRotation = Quaternion.Euler(-(amt * 0.22f), 0f, 0f);
+                if (c.j2 != null) c.j2.localRotation = Quaternion.Euler(-(amt * 0.38f), 0f, 0f);
+                if (c.j3 != null) c.j3.localRotation = Quaternion.Euler(-(amt * 0.42f), 0f, 0f);
+            }
+        }
+
         private void LateUpdate()
         {
             if (cfgDisableShadows && cachedShadowRenderers.Count > 0)
@@ -3733,6 +3842,9 @@ namespace DandadanMatePlugin
             {
                 taskbarDepthQuad.SetActive(false);
             }
+
+            // Procedural multi-joint coat lap drape for Momo Outfit 2 (smoothly bends Coat_LA..LD & RA..RD across 3 joints)
+            UpdateCoatLapDrape(currAvatar, anim);
 
             // Crisp blink hold cap (~65ms / 4 frames @ 60fps) so MateEngineX doesn't hold eyes shut too long
             if (!avatarFrozen)
@@ -4275,40 +4387,6 @@ namespace DandadanMatePlugin
                     sliderTextBufs.Clear();
                     ApplyRimLight();
                     SaveConfig();
-                }
-                GUILayout.EndVertical();
-
-                GUILayout.Space(4);
-                GUILayout.BeginVertical("box");
-                DrawSectionHeader("DYNAMIC AMBIENT OCCLUSION", "#A5B4FC");
-                bool newAO = GUILayout.Toggle(cfgEnableDynamicAO, " Enable Dynamic AO (real-time crease shadows)");
-                if (newAO != cfgEnableDynamicAO) { cfgEnableDynamicAO = newAO; ApplyShadowSettings(); ApplyAmbientOcclusion(); SaveConfig(); }
-                if (cfgEnableDynamicAO)
-                {
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label("AO Mode:", GUILayout.Width(84));
-                    if (GUILayout.Button(cfgAOMode == 1 ? "[SAO (Ultra AA)]" : "SAO (Ultra AA)")) { cfgAOMode = 1; ApplyAmbientOcclusion(); SaveConfig(); }
-                    if (GUILayout.Button(cfgAOMode == 0 ? "[MSVO (No MSAA)]" : "MSVO (No MSAA)")) { cfgAOMode = 0; ApplyAmbientOcclusion(); SaveConfig(); }
-                    GUILayout.EndHorizontal();
-
-                    bool aoChg = DrawSlider("AO Intens", ref cfgAOIntensity, 0f, 4f, 1.8f);
-                    if (cfgAOMode == 0)
-                        aoChg |= DrawSlider("AO Thick", ref cfgAOThickness, 1f, 10f, 2.0f);
-                    else
-                        aoChg |= DrawSlider("AO Radius", ref cfgAORadius, 0.02f, 1.5f, 0.28f);
-                    aoChg |= DrawSlider("AO Direct", ref cfgAODirectLight, 0f, 1f, 0.35f) |
-                             DrawSlider("AO Tint R", ref cfgAOR, 0f, 1f, 0.14f) |
-                             DrawSlider("AO Tint G", ref cfgAOG, 0f, 1f, 0.10f) |
-                             DrawSlider("AO Tint B", ref cfgAOB, 0f, 1f, 0.18f);
-                    if (aoChg) { ApplyAmbientOcclusion(); SaveConfig(); }
-                    if (GUILayout.Button("Reset Dynamic AO"))
-                    {
-                        cfgAOMode = 1; cfgAOIntensity = 1.8f; cfgAOThickness = 2.0f; cfgAORadius = 0.28f;
-                        cfgAODirectLight = 0.35f; cfgAOR = 0.14f; cfgAOG = 0.10f; cfgAOB = 0.18f;
-                        sliderTextBufs.Clear();
-                        ApplyAmbientOcclusion();
-                        SaveConfig();
-                    }
                 }
                 GUILayout.EndVertical();
 
