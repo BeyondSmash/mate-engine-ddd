@@ -258,6 +258,7 @@ namespace DandadanMatePlugin
         private bool prevSnapApplied = false;
         private float snapAppliedDeltaY = 0f;
         private float origUnsnappedY = float.NaN;
+        private float origCamPosY = float.NaN;
         private bool loggedSnapDiag = false;
         private float origStartupVol = -1f;
         private float origStartupPitchMin = -1f;
@@ -2728,6 +2729,7 @@ namespace DandadanMatePlugin
 
             // Detect avatar swap cleanly without Harmony
             var currAvatar = GetCurrentAvatarObject();
+            if (currAvatar != null) UpdateCameraHeadroom(currAvatar);
             if (currAvatar != null && currAvatar != lastTrackedAvatar)
             {
                 lastTrackedAvatar = currAvatar;
@@ -3081,6 +3083,23 @@ namespace DandadanMatePlugin
             return 48f;
         }
 
+        private void UpdateCameraHeadroom(GameObject currAvatar)
+        {
+            var mainCam = Camera.main;
+            if (mainCam == null || currAvatar == null) return;
+            if (float.IsNaN(origCamPosY))
+                origCamPosY = mainCam.transform.position.y;
+            float curSc = currAvatar.transform.localScale.y;
+            float headroomDeltaY = Mathf.Max(0f, (curSc - 0.85f) * 0.90f);
+            Vector3 cp = mainCam.transform.position;
+            float targetCamY = origCamPosY + headroomDeltaY;
+            if (Mathf.Abs(cp.y - targetCamY) > 0.0005f)
+            {
+                cp.y = targetCamY;
+                mainCam.transform.position = cp;
+            }
+        }
+
         private void LateUpdate()
         {
             if (cfgDisableShadows && cachedShadowRenderers.Count > 0)
@@ -3094,6 +3113,7 @@ namespace DandadanMatePlugin
 
             var currAvatar = GetCurrentAvatarObject();
             if (currAvatar == null) return;
+            UpdateCameraHeadroom(currAvatar);
 
             var anim = GetCurrentAvatarAnimator();
 
