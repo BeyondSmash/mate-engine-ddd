@@ -276,6 +276,7 @@ namespace DandadanMatePlugin
         private float liveSitYOffset = 0f;
         private string lastActiveModelKey = "";
         private int lastAvatarInstanceId = 0;
+        private float lastAppliedSitScale = -1f;
         private float postAvatarSwapReapplyTimer = 0f;
         private float postAvatarSwapReapplyTimer2 = 0f;
         private bool sitOffsetInitialized = false;
@@ -1991,9 +1992,23 @@ namespace DandadanMatePlugin
             return b;
         }
 
+        private float GetScaleBaseSitComp(string sitClipKey)
+        {
+            var av = GetCurrentAvatarObject();
+            if (av == null || string.IsNullOrEmpty(sitClipKey)) return 0f;
+            float curSc = av.transform.localScale.y;
+            float refSc = 0.80f; // baseline calibration scale
+            string up = sitClipKey.ToUpperInvariant();
+            // Lying poses have their contact base (elbows/belly) ~0.55m below Hips (0.876);
+            // seated poses have their contact base (butt/thighs) ~0.26m below Hips.
+            // Compensating proportionally to (curSc - refSc) makes the avatar scale UPWARD from the taskbar base instead of from Hips!
+            float factor = (up.Contains("LAY") || up.Contains("SIT_06")) ? 0.55f : 0.26f;
+            return (curSc - refSc) * factor;
+        }
+
         private float GetSavedSitYOffset(string sitClipKey)
         {
-            float bias = GetResSitBias() + GetWinYCompensation();
+            float bias = GetResSitBias() + GetWinYCompensation() + GetScaleBaseSitComp(sitClipKey);
             if (string.IsNullOrEmpty(sitClipKey)) return cfgSitYOffset + bias;
             string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
@@ -2021,7 +2036,7 @@ namespace DandadanMatePlugin
 
         private void SetSavedSitYOffset(string sitClipKey, float val)
         {
-            float baseVal = val - GetResSitBias() - GetWinYCompensation();
+            float baseVal = val - GetResSitBias() - GetWinYCompensation() - GetScaleBaseSitComp(sitClipKey);
             if (string.IsNullOrEmpty(sitClipKey))
             {
                 cfgSitYOffset = baseVal;
@@ -3201,7 +3216,10 @@ namespace DandadanMatePlugin
                     }
                 }
             }
-            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire || (curOnAppWin != lastOnAppWin) ||
+            float curScaleNow = currAvatar.transform.localScale.y;
+            bool scaleChangedWhileSitting = !string.IsNullOrEmpty(activeSitClipKey) &&
+                                            (lastAppliedSitScale < 0f || Mathf.Abs(curScaleNow - lastAppliedSitScale) > 0.003f);
+            bool modelOrSitChanged = avatarObjSwapped || delayedSwapFire || (curOnAppWin != lastOnAppWin) || scaleChangedWhileSitting ||
                                      !string.Equals(activeSitClipKey, lastSitClipKey, StringComparison.OrdinalIgnoreCase) ||
                                      !string.Equals(curModelKeyNow, lastActiveModelKey, StringComparison.OrdinalIgnoreCase);
             if (modelOrSitChanged)
@@ -3211,6 +3229,7 @@ namespace DandadanMatePlugin
                 lastOnAppWin = curOnAppWin;
                 if (!string.IsNullOrEmpty(activeSitClipKey))
                 {
+                    lastAppliedSitScale = curScaleNow;
                     float poseOff = GetSavedSitYOffset(activeSitClipKey);
                     ApplySitYOffsetDirect(poseOff);
                     sliderTextBufs.Remove("Sit Y-Off");
