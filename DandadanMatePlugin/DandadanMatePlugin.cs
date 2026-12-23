@@ -235,7 +235,15 @@ namespace DandadanMatePlugin
         private string passthroughToastText = "";
         private readonly Dictionary<Renderer, Material[]> savedGhostOrigMats = new Dictionary<Renderer, Material[]>();
         private readonly List<Renderer> hiddenGhostBlinkRenderers = new List<Renderer>();
-        private readonly List<GameObject> ghostOutlineClones = new List<GameObject>();
+        private struct GhostHullEntry
+        {
+            public SkinnedMeshRenderer srcSmr;
+            public MeshFilter srcMf;
+            public GameObject go;
+            public Mesh hullMesh;
+            public Vector3[] smoothNormals; // welded smooth normals for tear-free silhouette hull
+        }
+        private readonly List<GhostHullEntry> ghostHullEntries = new List<GhostHullEntry>();
         private int ghostCloneAvatarId = 0;
         private Material ghostDepthOnlyMat;
         private Material ghostWhiteOutlineMat;
@@ -5207,24 +5215,18 @@ namespace DandadanMatePlugin
             }
             if (ghostWhiteOutlineMat == null)
             {
-                Shader mtoon = Shader.Find("VRM/MToon");
-                if (mtoon != null)
+                Shader sh = Shader.Find("Hidden/Internal-Colored");
+                if (sh != null)
                 {
-                    ghostWhiteOutlineMat = new Material(mtoon) { hideFlags = HideFlags.HideAndDontSave };
-                    ghostWhiteOutlineMat.SetFloat("_BlendMode", 0f);        // Opaque (so outline alpha = 1.0!)
-                    ghostWhiteOutlineMat.SetFloat("_SrcBlend", 1f);
-                    ghostWhiteOutlineMat.SetFloat("_DstBlend", 0f);
-                    ghostWhiteOutlineMat.SetFloat("_ZWrite", 0f);
-                    ghostWhiteOutlineMat.SetFloat("_CullMode", 1f);         // Front-culled (interior rejected by 2998 depth!)
+                    // Dan Fessler Silhouette Hull material: pure solid white, Cull Front (backfaces of silhouette hull),
+                    // ZTest LEqual against 2998 depth-only pass so creases eat the outline from the outside in!
+                    ghostWhiteOutlineMat = new Material(sh) { hideFlags = HideFlags.HideAndDontSave };
+                    ghostWhiteOutlineMat.SetInt("_SrcBlend", 5); // SrcAlpha
+                    ghostWhiteOutlineMat.SetInt("_DstBlend", 10); // OneMinusSrcAlpha
+                    ghostWhiteOutlineMat.SetInt("_Cull", 1);     // Front (draw backfaces)
+                    ghostWhiteOutlineMat.SetInt("_ZWrite", 0);
+                    ghostWhiteOutlineMat.SetInt("_ZTest", 4);    // LessEqual
                     ghostWhiteOutlineMat.SetColor("_Color", Color.white);
-                    ghostWhiteOutlineMat.SetColor("_ShadeColor", Color.white);
-                    ghostWhiteOutlineMat.SetColor("_EmissionColor", Color.white);
-                    ghostWhiteOutlineMat.SetFloat("_OutlineWidthMode", 2f); // ScreenCoordinates
-                    ghostWhiteOutlineMat.SetFloat("_OutlineWidth", Mathf.Clamp(cfgHoverGhostStroke, 0.05f, 1.0f));
-                    ghostWhiteOutlineMat.SetFloat("_OutlineColorMode", 0f); // FixedColor
-                    ghostWhiteOutlineMat.SetColor("_OutlineColor", Color.white);
-                    ghostWhiteOutlineMat.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
-                    ghostWhiteOutlineMat.EnableKeyword("MTOON_OUTLINE_COLOR_FIXED");
                     ghostWhiteOutlineMat.renderQueue = 2999;
                 }
             }
@@ -5232,10 +5234,117 @@ namespace DandadanMatePlugin
 
         private void ClearGhostOutlineClones()
         {
-            for (int i = 0; i < ghostOutlineClones.Count; i++)
-                if (ghostOutlineClones[i] != null) Destroy(ghostOutlineClones[i]);
-            ghostOutlineClones.Clear();
+            for (int i = 0; i < ghostHullEntries.Count; i++)
+            {
+                if (ghostHullEntries[i].go != null) Destroy(ghostHullEntries[i].go);
+                if (ghostHullEntries[i].hullMesh != null) Destroy(ghostHullEntries[i].hullMesh);
+            }
+            ghostHullEntries.Clear();
             ghostCloneAvatarId = 0;
+        }
+
+        private static Vector3[] ComputeWeldedSmoothNormals(Vector3[] verts, int[] tris)
+        {
+            // Group coincident vertices (across UV seams) so Silhouette Hull never splits at UV seams
+            int n = verts.Length;
+            var faceAcc = new Dictionary<Vector3, Vector3>(n);
+            var keys = new Vector3[n];
+            for (int i = 0; i < n; i++)
+            {
+                var k = new Vector3(Mathf.Round(verts[i].x * 1e4f), Mathf.Round(verts[i].y * 1e4f), Mathf.Round(verts[i].z * 1e4f));
+                keys[i] = k;
+                if (!faceAcc.ContainsKey(k)) faceAcc[k] = Vector3.zero;
+            }
+            for (int i = 0; i + 2 < tris.Length; i += 3)
+            {
+                int a = tris[i], b = tris[i + 1], c = tris[i + 2];
+                Vector3 fn = Vector3.Cross(verts[b] - verts[a], verts[c] - verts[a]);
+                faceAcc[keys[a]] += fn;
+                faceAcc[keys[b]] += fn;
+                faceAcc[keys[c]] += fn;
+            }
+            var outN = new Vector3[n];
+            for (int i = 0; i < n; i++)
+            {
+                Vector3 v = faceAcc[keys[i]];
+                float m = v.magnitude;
+                outN[i] = m > 1e-6f ? v / m : Vector3.up;
+            }
+            return outN;
+        }
+
+        private void UpdateHoverGhostSilhouetteHull()
+        {
+            if (!hoverGhostActive || ghostHullEntries.Count == 0) return;
+            var cam = Camera.main;
+            if (cam == null) return;
+
+            // Convert Ghost Stroke slider (0.05..1.0, default 0.22) into consistent screen-space world width
+            float strokePx = Mathf.Lerp(1.2f, 9.0f, Mathf.Clamp01((cfgHoverGhostStroke - 0.05f) / 0.95f));
+
+            for (int i = 0; i < ghostHullEntries.Count; i++)
+            {
+                var entry = ghostHullEntries[i];
+                if (entry.go == null || entry.hullMesh == null) continue;
+
+                Transform srcT;
+                if (entry.srcSmr != null)
+                {
+                    entry.srcSmr.BakeMesh(entry.hullMesh);
+                    srcT = entry.srcSmr.transform;
+                    entry.go.transform.position = srcT.position;
+                    entry.go.transform.rotation = srcT.rotation;
+                    entry.go.transform.localScale = Vector3.one;
+                }
+                else if (entry.srcMf != null && entry.srcMf.sharedMesh != null)
+                {
+                    srcT = entry.srcMf.transform;
+                    entry.hullMesh.vertices = entry.srcMf.sharedMesh.vertices;
+                    entry.go.transform.position = srcT.position;
+                    entry.go.transform.rotation = srcT.rotation;
+                    entry.go.transform.localScale = srcT.lossyScale;
+                }
+                else continue;
+
+                var verts = entry.hullMesh.vertices;
+                var tris = entry.hullMesh.triangles;
+                var norms = ComputeWeldedSmoothNormals(verts, tris);
+
+                Transform hullT = entry.go.transform;
+                bool ortho = cam.orthographic;
+                Vector3 camPosLocal = hullT.InverseTransformPoint(cam.transform.position);
+                Vector3 orthoViewLocal = -hullT.InverseTransformDirection(cam.transform.forward).normalized;
+
+                // World-space width corresponding to strokePx at the mesh's distance from camera
+                float distToCam = Mathf.Max(0.2f, Vector3.Dot(hullT.position - cam.transform.position, cam.transform.forward));
+                float worldHeightAtDist = ortho
+                    ? (cam.orthographicSize * 2f)
+                    : (2f * distToCam * Mathf.Tan(cam.fieldOfView * 0.5f * 0.0174532925f));
+                float widthWorld = (strokePx / Mathf.Max(1f, cam.pixelHeight)) * worldHeightAtDist;
+                float scaleInv = 1f / Mathf.Max(0.01f, hullT.lossyScale.y);
+                float wLocal = widthWorld * scaleInv;
+                float pushBack = wLocal * 1.5f; // Dan Fessler: offset silhouette band back ~1.5 outline widths along view ray
+
+                for (int v = 0; v < verts.Length; v++)
+                {
+                    Vector3 viewDir = ortho ? orthoViewLocal : (camPosLocal - verts[v]).normalized;
+                    Vector3 n = norms[v];
+                    float ndotv = Vector3.Dot(n, viewDir);
+
+                    // Dan Fessler Silhouette Hull:
+                    // Front-facing vertices stay at 0 width; only silhouette/back-facing vertices (ndotv <= 0)
+                    // extrude outward across the screen plane and step back ~1.5x along the view ray.
+                    if (ndotv <= 0f)
+                    {
+                        Vector3 screenOut = n - viewDir * ndotv;
+                        float sm = screenOut.magnitude;
+                        if (sm > 1e-4f) screenOut /= sm;
+                        verts[v] = verts[v] + screenOut * wLocal - viewDir * pushBack;
+                    }
+                }
+                entry.hullMesh.vertices = verts;
+                entry.hullMesh.RecalculateBounds();
+            }
         }
 
         private void SetHoverGhostMaterials(GameObject currAvatar, bool enable)
@@ -5254,18 +5363,17 @@ namespace DandadanMatePlugin
                 for (int i = 0; i < hiddenGhostBlinkRenderers.Count; i++)
                     if (hiddenGhostBlinkRenderers[i] != null) hiddenGhostBlinkRenderers[i].enabled = true;
                 hiddenGhostBlinkRenderers.Clear();
-                for (int i = 0; i < ghostOutlineClones.Count; i++)
-                    if (ghostOutlineClones[i] != null) ghostOutlineClones[i].SetActive(false);
+                for (int i = 0; i < ghostHullEntries.Count; i++)
+                    if (ghostHullEntries[i].go != null) ghostHullEntries[i].go.SetActive(false);
                 return;
             }
 
             if (currAvatar == null) return;
             EnsureGhostOutlineMaterials();
             if (ghostDepthOnlyMat == null || ghostWhiteOutlineMat == null) return;
-            ghostWhiteOutlineMat.SetFloat("_OutlineWidth", Mathf.Clamp(cfgHoverGhostStroke, 0.05f, 1.0f));
 
             int avId = currAvatar.GetInstanceID();
-            bool needBuildClones = (ghostCloneAvatarId != avId || ghostOutlineClones.Count == 0);
+            bool needBuildClones = (ghostCloneAvatarId != avId || ghostHullEntries.Count == 0);
             if (needBuildClones)
             {
                 ClearGhostOutlineClones();
@@ -5295,49 +5403,52 @@ namespace DandadanMatePlugin
                 for (int i = 0; i < orig.Length; i++) depthArr[i] = ghostDepthOnlyMat;
                 r.sharedMaterials = depthArr;
 
-                // 2. Twin outline renderer sharing exact skeleton/mesh, drawing crisp solid white silhouette at queue 2999
+                // 2. Dan Fessler Silhouette Hull mesh object (not parented under currAvatar so bounds stay clean!)
                 if (needBuildClones)
                 {
-                    var outlineArr = new Material[orig.Length];
-                    for (int i = 0; i < orig.Length; i++) outlineArr[i] = ghostWhiteOutlineMat;
-
                     if (r is SkinnedMeshRenderer smr && smr.sharedMesh != null)
                     {
                         var go = new GameObject($"DandadanGhostOutline_{idx++}");
-                        go.transform.SetParent(smr.transform.parent, false);
-                        go.transform.localPosition = smr.transform.localPosition;
-                        go.transform.localRotation = smr.transform.localRotation;
-                        go.transform.localScale = smr.transform.localScale;
-                        var clone = go.AddComponent<SkinnedMeshRenderer>();
-                        clone.sharedMesh = smr.sharedMesh;
-                        clone.bones = smr.bones;
-                        clone.rootBone = smr.rootBone;
-                        clone.updateWhenOffscreen = true;
-                        clone.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                        clone.receiveShadows = false;
-                        clone.sharedMaterials = outlineArr;
-                        ghostOutlineClones.Add(go);
+                        DontDestroyOnLoad(go);
+                        var hm = new Mesh { name = $"GhostHull_{idx}" };
+                        hm.MarkDynamic();
+                        smr.BakeMesh(hm);
+                        go.AddComponent<MeshFilter>().sharedMesh = hm;
+                        var mr = go.AddComponent<MeshRenderer>();
+                        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        mr.receiveShadows = false;
+                        int subCount = Mathf.Max(1, hm.subMeshCount);
+                        var outlineArr = new Material[subCount];
+                        for (int s = 0; s < subCount; s++) outlineArr[s] = ghostWhiteOutlineMat;
+                        mr.sharedMaterials = outlineArr;
+                        ghostHullEntries.Add(new GhostHullEntry { srcSmr = smr, go = go, hullMesh = hm });
                     }
-                    else if (r is MeshRenderer mr)
+                    else if (r is MeshRenderer mrSrc)
                     {
                         var mf = r.GetComponent<MeshFilter>();
                         if (mf != null && mf.sharedMesh != null)
                         {
                             var go = new GameObject($"DandadanGhostOutline_{idx++}");
-                            go.transform.SetParent(mr.transform, false);
-                            go.AddComponent<MeshFilter>().sharedMesh = mf.sharedMesh;
-                            var clone = go.AddComponent<MeshRenderer>();
-                            clone.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                            clone.receiveShadows = false;
-                            clone.sharedMaterials = outlineArr;
-                            ghostOutlineClones.Add(go);
+                            DontDestroyOnLoad(go);
+                            var hm = Instantiate(mf.sharedMesh);
+                            hm.MarkDynamic();
+                            go.AddComponent<MeshFilter>().sharedMesh = hm;
+                            var mr = go.AddComponent<MeshRenderer>();
+                            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                            mr.receiveShadows = false;
+                            int subCount = Mathf.Max(1, hm.subMeshCount);
+                            var outlineArr = new Material[subCount];
+                            for (int s = 0; s < subCount; s++) outlineArr[s] = ghostWhiteOutlineMat;
+                            mr.sharedMaterials = outlineArr;
+                            ghostHullEntries.Add(new GhostHullEntry { srcMf = mf, go = go, hullMesh = hm });
                         }
                     }
                 }
             }
 
-            for (int i = 0; i < ghostOutlineClones.Count; i++)
-                if (ghostOutlineClones[i] != null) ghostOutlineClones[i].SetActive(true);
+            for (int i = 0; i < ghostHullEntries.Count; i++)
+                if (ghostHullEntries[i].go != null) ghostHullEntries[i].go.SetActive(true);
+            UpdateHoverGhostSilhouetteHull();
         }
 
         private void UpdateHoverGhostAndPassthrough(GameObject currAvatar)
@@ -5404,6 +5515,8 @@ namespace DandadanMatePlugin
             bool wantGhost = cfgHoverGhostOutline && overAvatar && !draggingNow;
             if (wantGhost != hoverGhostActive)
                 SetHoverGhostMaterials(currAvatar, wantGhost);
+            else if (hoverGhostActive)
+                UpdateHoverGhostSilhouetteHull();
         }
 
         private void DrawPassthroughIndicator()
@@ -5500,11 +5613,7 @@ namespace DandadanMatePlugin
                 if (cfgHoverGhostOutline)
                 {
                     if (DrawSlider("Ghost Stroke", ref cfgHoverGhostStroke, 0.05f, 1.0f, 0.22f))
-                    {
-                        if (ghostWhiteOutlineMat != null)
-                            ghostWhiteOutlineMat.SetFloat("_OutlineWidth", Mathf.Clamp(cfgHoverGhostStroke, 0.05f, 1.0f));
                         SaveConfig();
-                    }
                 }
                 bool newPass = GUILayout.Toggle(cfgClickPassthrough, " Click Passthrough (MMB on avatar toggles)");
                 if (newPass != cfgClickPassthrough)
