@@ -2983,16 +2983,16 @@ namespace DandadanMatePlugin
                         SetField(sc, "targetSize", safeScale);
                         if (GetField(sc, "modelRoot") is Transform mr && mr != null)
                             mr.localScale = Vector3.one * safeScale;
-                        if (GetField(sc, "currentModel") is GameObject cm && cm != null)
-                            cm.transform.localScale = Vector3.one * safeScale;
+                        if (GetField(sc, "currentModel") is GameObject cm && cm != null && cm.transform != (GetField(sc, "modelRoot") as Transform))
+                            cm.transform.localScale = Vector3.one;
                         var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                        if (sl != null) sl.value = safeScale;
+                        if (sl != null) sl.SetValueWithoutNotify(safeScale);
                     }
                     var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
                     if (sliders != null)
                     {
                         var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                        if (sl != null) sl.value = safeScale;
+                        if (sl != null) sl.SetValueWithoutNotify(safeScale);
                     }
                 }
                 // Restore sitting state if avatar was sitting before restart
