@@ -1723,56 +1723,66 @@ namespace DandadanMatePlugin
                 if (cfgEnableDynamicAO)
                     cam.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.DepthNormals;
 
-                if (customAOVolume == null)
+                // Prefer driving MateEngineX's own built-in Ambient Occlusion PostProcessVolume directly
+                PostProcessVolume activeVol = null;
+                AmbientOcclusion activeAO = null;
+                var toggles = FindFirstObjectByType<SettingsHandlerToggles>(FindObjectsInactive.Include);
+                if (toggles != null && GetField(toggles, "ambientOcclusionObject") is GameObject stockAo && stockAo != null)
                 {
-                    var volGo = new GameObject("DandadanAmbientOcclusionVolume");
-                    DontDestroyOnLoad(volGo);
-                    int layerMask = ppLayer.volumeLayer.value;
-                    for (int i = 0; i < 32; i++)
+                    stockAo.SetActive(cfgEnableDynamicAO);
+                    var spv = stockAo.GetComponent<PostProcessVolume>();
+                    if (spv != null)
                     {
-                        if ((layerMask & (1 << i)) != 0) { volGo.layer = i; break; }
+                        spv.isGlobal = true;
+                        spv.priority = 101f;
+                        spv.weight = 1f;
+                        spv.enabled = cfgEnableDynamicAO;
+                        if (spv.profile != null && spv.profile.TryGetSettings(out AmbientOcclusion sAo))
+                        {
+                            activeVol = spv;
+                            activeAO = sAo;
+                        }
                     }
-                    customAOVolume = volGo.AddComponent<PostProcessVolume>();
-                    customAOVolume.isGlobal = true;
-                    customAOVolume.priority = 101f;
-                    var profile = ScriptableObject.CreateInstance<PostProcessProfile>();
-                    customAO = profile.AddSettings<AmbientOcclusion>();
-                    customAO.enabled.Override(true);
-                    customAOVolume.sharedProfile = profile;
+                    if (customAOVolume != null) customAOVolume.enabled = false;
                 }
 
-                // Disable MateEngineX's stock AO object while ours is active so they never double-darken
-                if (cfgEnableDynamicAO)
+                if (activeAO == null)
                 {
-                    var toggles = FindFirstObjectByType<SettingsHandlerToggles>(FindObjectsInactive.Include);
-                    if (toggles != null && GetField(toggles, "ambientOcclusionObject") is GameObject stockAo && stockAo != null && stockAo.activeSelf)
-                        stockAo.SetActive(false);
+                    if (customAOVolume == null)
+                    {
+                        var volGo = new GameObject("DandadanAmbientOcclusionVolume");
+                        DontDestroyOnLoad(volGo);
+                        int layerMask = ppLayer.volumeLayer.value;
+                        for (int i = 0; i < 32; i++)
+                        {
+                            if ((layerMask & (1 << i)) != 0) { volGo.layer = i; break; }
+                        }
+                        customAOVolume = volGo.AddComponent<PostProcessVolume>();
+                        customAOVolume.isGlobal = true;
+                        customAOVolume.priority = 101f;
+                        var profile = ScriptableObject.CreateInstance<PostProcessProfile>();
+                        customAO = profile.AddSettings<AmbientOcclusion>();
+                        customAO.enabled.Override(true);
+                        customAOVolume.sharedProfile = profile;
+                    }
+                    customAOVolume.enabled = cfgEnableDynamicAO;
+                    activeVol = customAOVolume;
+                    activeAO = customAO;
                 }
 
-                customAOVolume.enabled = cfgEnableDynamicAO;
-                if (customAO != null)
+                if (activeAO != null)
                 {
-                    customAO.active = cfgEnableDynamicAO;
-                    customAO.enabled.Override(cfgEnableDynamicAO);
-                    customAO.mode.Override(cfgAOMode == 1 ? AmbientOcclusionMode.ScalableAmbientObscurance : AmbientOcclusionMode.MultiScaleVolumetricObscurance);
-                    customAO.intensity.Override(Mathf.Clamp(cfgAOIntensity, 0f, 4f));
-                    customAO.thicknessModifier.Override(Mathf.Clamp(cfgAOThickness, 1f, 10f));
-                    customAO.radius.Override(Mathf.Clamp(cfgAORadius, 0.02f, 2f));
-                    customAO.directLightingStrength.Override(Mathf.Clamp01(cfgAODirectLight));
-                    customAO.ambientOnly.Override(false);
-                    customAO.color.Override(new Color(Mathf.Clamp01(cfgAOR), Mathf.Clamp01(cfgAOG), Mathf.Clamp01(cfgAOB), 1f));
-                    customAO.quality.Override(AmbientOcclusionQuality.High);
-                    var togglesDbg = FindFirstObjectByType<SettingsHandlerToggles>(FindObjectsInactive.Include);
-                    string stockInfo = "none";
-                    if (togglesDbg != null && GetField(togglesDbg, "ambientOcclusionObject") is GameObject sGo && sGo != null)
-                    {
-                        var spv = sGo.GetComponent<PostProcessVolume>();
-                        string sAoInfo = "noAO";
-                        if (spv != null && spv.sharedProfile != null && spv.sharedProfile.TryGetSettings(out AmbientOcclusion stockAoSet))
-                            sAoInfo = $"mode={stockAoSet.mode.value},int={stockAoSet.intensity.value},rad={stockAoSet.radius.value},thk={stockAoSet.thicknessModifier.value},ambOnly={stockAoSet.ambientOnly.value},prio={spv.priority}";
-                        stockInfo = $"{sGo.name}({sAoInfo})";
-                    }
-                    DandadanBootstrap.Log($"AODiag: en={cfgEnableDynamicAO} mode={cfgAOMode} int={cfgAOIntensity:F2} camPath={cam.actualRenderingPath} ppAA={ppLayer.antialiasingMode} hdr={cam.allowHDR} stock={stockInfo}");
+                    activeAO.active = cfgEnableDynamicAO;
+                    activeAO.enabled.Override(cfgEnableDynamicAO);
+                    activeAO.mode.Override(cfgAOMode == 1 ? AmbientOcclusionMode.ScalableAmbientObscurance : AmbientOcclusionMode.MultiScaleVolumetricObscurance);
+                    activeAO.intensity.Override(Mathf.Clamp(cfgAOIntensity, 0f, 4f));
+                    activeAO.thicknessModifier.Override(Mathf.Clamp(cfgAOThickness, 1f, 10f));
+                    activeAO.radius.Override(Mathf.Clamp(cfgAORadius, 0.02f, 2f));
+                    activeAO.directLightingStrength.Override(Mathf.Clamp01(cfgAODirectLight));
+                    activeAO.ambientOnly.Override(false);
+                    activeAO.color.Override(new Color(Mathf.Clamp01(cfgAOR), Mathf.Clamp01(cfgAOG), Mathf.Clamp01(cfgAOB), 1f));
+                    activeAO.quality.Override(AmbientOcclusionQuality.High);
+                    DandadanBootstrap.Log($"AODiag: en={cfgEnableDynamicAO} mode={activeAO.mode.value} int={activeAO.intensity.value:F2} rad={activeAO.radius.value:F2} vol={(activeVol != null ? activeVol.gameObject.name : "null")} camPath={cam.actualRenderingPath} hdr={cam.allowHDR}");
                 }
             }
             catch (Exception ex) { DandadanBootstrap.Log($"ApplyAmbientOcclusion error: {ex.Message}"); }

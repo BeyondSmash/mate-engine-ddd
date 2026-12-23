@@ -274,9 +274,44 @@ def add_mesh_to_armature(arm_obj, extracted_dir, mesh_label=None):
         else:
             vgroups.append(None)
 
+    # For Momo Outfit 2 (red hoodie), smoothly blend lower front coat-hem vertices (Y < 0.87m) onto LeftUpLeg/RightUpLeg
+    # (0% at waist Y=0.87m -> 52% at hem Y=0.70m) so the lower jacket drapes naturally over her lap when sitting
+    # without folding into her stomach or clipping through her upper thighs!
+    coat_l_front = {"Coat_LA1", "Coat_LA2", "Coat_LA3", "Coat_LB1", "Coat_LB2", "Coat_LB3", "Coat_LC1", "Coat_LC2", "Coat_LC3"}
+    coat_r_front = {"Coat_RA1", "Coat_RA2", "Coat_RA3", "Coat_RB1", "Coat_RB2", "Coat_RB3", "Coat_RC1", "Coat_RC2", "Coat_RC3"}
+    is_momo_01_mesh = "momo_outfit_01" in obj_name.lower()
+    vg_l_leg = mesh_obj.vertex_groups.get("Character1_LeftUpLeg") if is_momo_01_mesh else None
+    vg_r_leg = mesh_obj.vertex_groups.get("Character1_RightUpLeg") if is_momo_01_mesh else None
+
     for v_idx in range(len(verts_u)):
         idxs = bone_indices[v_idx]
         wts = bone_weights[v_idx]
+        if is_momo_01_mesh and (vg_l_leg is not None or vg_r_leg is not None):
+            vy = float(verts_u[v_idx][1])
+            if vy < 0.87:
+                is_lf = False
+                is_rf = False
+                for bi, bw in zip(idxs, wts):
+                    if float(bw) > 0.05 and 0 <= int(bi) < len(bones_meta):
+                        bn = bones_meta[int(bi)]["name"]
+                        if bn in coat_l_front:
+                            is_lf = True
+                        elif bn in coat_r_front:
+                            is_rf = True
+                if is_lf or is_rf:
+                    # Smooth ramp: 0% at Y=0.87m up to 52% at Y=0.68m
+                    t_hem = max(0.0, min(1.0, (0.87 - vy) / 0.19))
+                    t_hem = t_hem * t_hem * (3.0 - 2.0 * t_hem)
+                    leg_w = 0.52 * t_hem
+                    keep_scale = 1.0 - leg_w
+                    for bi, bw in zip(idxs, wts):
+                        w = float(bw) * keep_scale
+                        if w > 1e-5 and 0 <= int(bi) < len(vgroups) and vgroups[int(bi)] is not None:
+                            vgroups[int(bi)].add([v_idx], w, "ADD")
+                    target_vg = vg_l_leg if is_lf else vg_r_leg
+                    if target_vg is not None and leg_w > 1e-5:
+                        target_vg.add([v_idx], leg_w, "ADD")
+                    continue
         for bi, bw in zip(idxs, wts):
             w = float(bw)
             if w > 1e-5 and 0 <= int(bi) < len(vgroups) and vgroups[int(bi)] is not None:
@@ -491,9 +526,13 @@ def build_vrm(extracted_specs, out_vrm_path, title="Character", author="COMPASS_
 
     # VRM Colliders + Spring Bones
     cgroups = add_vrm_colliders(arm_obj, vrm0)
+    thigh_bound_coat = {"coat_la1", "coat_lb1", "coat_lc1", "coat_ra1", "coat_rb1", "coat_rc1"}
+    is_momo_01 = "momo_ayase_01" in title.lower() or "momo_ayase_alloutfits" in title.lower()
     spring_roots = []
     for b in arm_data.bones:
         lname = b.name.lower()
+        if is_momo_01 and lname in thigh_bound_coat:
+            continue
         if any(k in lname for k in SPRING_KEYWORDS):
             pname = b.parent.name.lower() if b.parent else ""
             if not any(k in pname for k in SPRING_KEYWORDS):
