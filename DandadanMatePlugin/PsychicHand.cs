@@ -260,9 +260,9 @@ namespace DandadanMatePlugin
             return new Texture2D(w, h, TextureFormat.RGBA32, false, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, hideFlags = HideFlags.HideAndDontSave };
         }
 
-        private static readonly Color Deep = new Color(0.10f, 0.78f, 0.64f);  // seafoam body
-        private static readonly Color Mint = new Color(0.42f, 1.00f, 0.875f); // #6BFFDF
-        private static readonly Color Pale = new Color(0.77f, 1.00f, 0.95f);  // #C4FFF2
+        private static readonly Color Deep = new Color(0.08f, 0.76f, 0.62f);  // seafoam body
+        private static readonly Color Mint = new Color(0.42f, 1.00f, 0.88f);  // #6BFFDF
+        private static readonly Color Pale = new Color(0.88f, 1.00f, 0.97f);  // bright luminous inner rim
 
         private static float Step(float a, float b, float x) { return Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((x - a) / (b - a))); }
 
@@ -275,10 +275,14 @@ namespace DandadanMatePlugin
                 {
                     float dx = (x + 0.5f) / s * 2f - 1f, dy = (y + 0.5f) / s * 2f - 1f;
                     float r = Mathf.Sqrt(dx * dx + dy * dy);
-                    float soft = Step(0.45f, 0.95f, r), rim = Step(0.86f, 0.97f, r);
+                    // Pronounced inner Fresnel rim band while keeping center glass translucent
+                    float soft = Step(0.30f, 0.86f, r);
+                    float rim = Step(0.68f, 0.91f, r);
+                    float coreEdge = Step(0.86f, 0.96f, r);
                     Color c = Color.Lerp(Color.Lerp(Deep, Mint, soft), Pale, rim);
-                    c.a = Mathf.Lerp(fill, fill + (1f - fill) * 0.38f, soft);
-                    c.a = Mathf.Lerp(c.a, 0.95f, rim);
+                    c = Color.Lerp(c, Color.white, coreEdge * 0.45f);
+                    c.a = Mathf.Lerp(fill, fill + (1f - fill) * 0.64f, soft);
+                    c.a = Mathf.Lerp(c.a, 1.0f, rim);
                     px[y * s + x] = c;
                 }
             tex.SetPixels(px);
