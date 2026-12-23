@@ -231,6 +231,11 @@ namespace DandadanMatePlugin
         private bool isHoveringAvatarNow = false;
         private bool prevMButtonDown = false;
         private bool appliedPassthroughExStyle = false;
+        private object cachedUwc = null;
+        private PropertyInfo uwcIsClickThroughProp = null;
+        private FieldInfo uwcIsHitTestField = null;
+        private FieldInfo uwcOnObjectField = null;
+        private bool uwcOverrideActive = false;
         private float passthroughToastTimer = 0f;
         private string passthroughToastText = "";
         private readonly Dictionary<Renderer, Material[]> savedGhostOrigMats = new Dictionary<Renderer, Material[]>();
@@ -5213,11 +5218,11 @@ namespace DandadanMatePlugin
                 if (sh != null)
                 {
                     ghostDepthOnlyMat = new Material(sh) { hideFlags = HideFlags.HideAndDontSave };
-                    // Write 1/255 invisible alpha (0.004) so the fill is visually 0% transparent
-                    // while MateEngineX's alpha hit-tester still lets you scroll-scale & drag her when Click Passthrough is OFF!
-                    ghostDepthOnlyMat.SetInt("_SrcBlend", 1); // One
-                    ghostDepthOnlyMat.SetInt("_DstBlend", 0); // Zero
-                    ghostDepthOnlyMat.SetColor("_Color", new Color(0f, 0f, 0f, 0.005f));
+                    // Pure depth-only pass (true 0% fill opacity); UniWindowController hit-test is
+                    // bypassed directly in UpdateHoverGhostAndPassthrough when Click Passthrough is OFF.
+                    ghostDepthOnlyMat.SetInt("_SrcBlend", 0); // Zero
+                    ghostDepthOnlyMat.SetInt("_DstBlend", 1); // One
+                    ghostDepthOnlyMat.SetColor("_Color", Color.clear);
                     ghostDepthOnlyMat.SetInt("_Cull", 2);     // Back
                     ghostDepthOnlyMat.SetInt("_ZWrite", 1);
                     ghostDepthOnlyMat.SetInt("_ZTest", 4);    // LessEqual
@@ -5357,6 +5362,32 @@ namespace DandadanMatePlugin
                 if (ghostOutlineClones[i] != null) ghostOutlineClones[i].SetActive(true);
         }
 
+        private object GetUniWindowController()
+        {
+            if (cachedUwc != null)
+            {
+                if (cachedUwc is UnityEngine.Object uo && uo == null) cachedUwc = null;
+                else return cachedUwc;
+            }
+            var uwcType = Type.GetType("Kirurobo.UniWindowController, Kirurobo.UniWindowController");
+            if (uwcType == null) return null;
+            var curProp = uwcType.GetProperty("current", BindingFlags.Public | BindingFlags.Static);
+            object inst = curProp?.GetValue(null, null);
+            if (inst == null)
+            {
+                var all = UnityEngine.Object.FindObjectsByType(uwcType, FindObjectsSortMode.None);
+                if (all != null && all.Length > 0) inst = all[0];
+            }
+            if (inst != null)
+            {
+                cachedUwc = inst;
+                uwcIsClickThroughProp = uwcType.GetProperty("isClickThrough", BindingFlags.Public | BindingFlags.Instance);
+                uwcIsHitTestField = uwcType.GetField("isHitTestEnabled", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                uwcOnObjectField = uwcType.GetField("onObject", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            }
+            return cachedUwc;
+        }
+
         private void UpdateHoverGhostAndPassthrough(GameObject currAvatar)
         {
             if (passthroughToastTimer > 0f) passthroughToastTimer -= Time.deltaTime;
@@ -5392,10 +5423,44 @@ namespace DandadanMatePlugin
             }
             prevMButtonDown = mDown;
 
-            // Enforce Win32 WS_EX_TRANSPARENT only when Click Passthrough is enabled (NEVER add WS_EX_LAYERED, which breaks DWM hit-testing!)
-            if (hwnd != IntPtr.Zero)
+            // Hover Ghost Silhouette: white stroke + 0% fill while hovering avatar (suppressed while dragging)
+            bool draggingNow = false;
+            var whDrag = FindFirstObjectByType<AvatarWindowHandler>();
+            if (whDrag != null && GetField(whDrag, "wasDragging") is bool wd && wd) draggingNow = true;
+            bool wantGhost = cfgHoverGhostOutline && overAvatar && !draggingNow;
+            if (wantGhost != hoverGhostActive)
+                SetHoverGhostMaterials(currAvatar, wantGhost);
+
+            // Coordinate click-through directly with Kirurobo.UniWindowController so its
+            // pixel-alpha hit-tester (opacityThreshold ~ 0.1) doesn't turn the invisible ghost fill
+            // click-through when Click Passthrough is OFF!
+            bool wantTransparent = cfgClickPassthrough && !overMenu;
+            bool wantSolidGhostHit = wantGhost && !cfgClickPassthrough && !overMenu;
+            var uwc = GetUniWindowController();
+            if (uwc != null && uwcIsClickThroughProp != null && uwcIsHitTestField != null)
             {
-                bool wantTransparent = cfgClickPassthrough && !overMenu;
+                if (wantTransparent)
+                {
+                    uwcIsHitTestField.SetValue(uwc, false);
+                    uwcIsClickThroughProp.SetValue(uwc, true, null);
+                    uwcOverrideActive = true;
+                }
+                else if (wantSolidGhostHit || overMenu)
+                {
+                    uwcIsHitTestField.SetValue(uwc, false);
+                    uwcIsClickThroughProp.SetValue(uwc, false, null);
+                    uwcOnObjectField?.SetValue(uwc, true);
+                    uwcOverrideActive = true;
+                }
+                else if (uwcOverrideActive)
+                {
+                    uwcIsHitTestField.SetValue(uwc, true);
+                    uwcOverrideActive = false;
+                }
+            }
+            else if (hwnd != IntPtr.Zero)
+            {
+                // Fallback if UniWindowController wasn't found
                 long ex = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
                 if (wantTransparent)
                 {
@@ -5410,14 +5475,6 @@ namespace DandadanMatePlugin
                     appliedPassthroughExStyle = false;
                 }
             }
-
-            // Hover Ghost Silhouette: white stroke + 0% fill while hovering avatar (suppressed while dragging)
-            bool draggingNow = false;
-            var whDrag = FindFirstObjectByType<AvatarWindowHandler>();
-            if (whDrag != null && GetField(whDrag, "wasDragging") is bool wd && wd) draggingNow = true;
-            bool wantGhost = cfgHoverGhostOutline && overAvatar && !draggingNow;
-            if (wantGhost != hoverGhostActive)
-                SetHoverGhostMaterials(currAvatar, wantGhost);
         }
 
         private void DrawPassthroughIndicator()
