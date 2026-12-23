@@ -1350,16 +1350,25 @@ namespace DandadanMatePlugin
         private void ApplyShadowSettings()
         {
             bool disable = cfgDisableShadows;
+            // Keep ShadowCastingMode.On on the avatar when Dynamic AO is enabled (Unity Built-in Forward rendering
+            // requires ShadowCastingMode.On to populate _CameraDepthTexture for SSAO/MSVO!).
+            // receiveShadows = false on all renderers + hiding floor shadow meshes still eliminates all cast shadows!
+            bool keepDepthPassForAO = cfgEnableDynamicAO;
             cachedShadowRenderers.Clear();
             foreach (var r in FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
-                if (r == null) continue;
-                r.shadowCastingMode = disable ? ShadowCastingMode.Off : ShadowCastingMode.On;
-                r.receiveShadows = !disable;
+                if (r == null || (taskbarDepthQuad != null && r.gameObject == taskbarDepthQuad)) continue;
                 if (IsShadowMesh(r))
                 {
+                    r.shadowCastingMode = ShadowCastingMode.Off;
+                    r.receiveShadows = false;
                     r.enabled = !disable;
                     cachedShadowRenderers.Add(r);
+                }
+                else
+                {
+                    r.shadowCastingMode = (disable && !keepDepthPassForAO) ? ShadowCastingMode.Off : ShadowCastingMode.On;
+                    r.receiveShadows = !disable;
                 }
             }
         }
@@ -4246,7 +4255,7 @@ namespace DandadanMatePlugin
                 GUILayout.BeginVertical("box");
                 DrawSectionHeader("DYNAMIC AMBIENT OCCLUSION", "#A5B4FC");
                 bool newAO = GUILayout.Toggle(cfgEnableDynamicAO, " Enable Dynamic AO (real-time crease shadows)");
-                if (newAO != cfgEnableDynamicAO) { cfgEnableDynamicAO = newAO; ApplyAmbientOcclusion(); SaveConfig(); }
+                if (newAO != cfgEnableDynamicAO) { cfgEnableDynamicAO = newAO; ApplyShadowSettings(); ApplyAmbientOcclusion(); SaveConfig(); }
                 if (cfgEnableDynamicAO)
                 {
                     GUILayout.BeginHorizontal();
