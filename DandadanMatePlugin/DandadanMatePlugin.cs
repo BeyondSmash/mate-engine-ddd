@@ -193,6 +193,16 @@ namespace DandadanMatePlugin
         private float cfgRimIntensity = 0.8f;
         private float cfgRimReach = 0.15f;
         private float cfgRimSharpness = 4.0f;
+        // Dynamic Ambient Occlusion (PostProcessing SSAO / MSVO)
+        private bool cfgEnableDynamicAO = true;
+        private int cfgAOMode = 0; // 0 = MSVO (Multi-Scale Volumetric), 1 = SAO (Scalable Ambient)
+        private float cfgAOIntensity = 1.25f;
+        private float cfgAOThickness = 2.0f;
+        private float cfgAORadius = 0.25f;
+        private float cfgAODirectLight = 0.35f;
+        private float cfgAOR = 0.14f;
+        private float cfgAOG = 0.10f;
+        private float cfgAOB = 0.18f;
         private float cfgRimLightMix = 0.5f;
         private float cfgRimR = 1.0f;
         private float cfgRimG = 1.0f;
@@ -305,6 +315,8 @@ namespace DandadanMatePlugin
         private Dictionary<Light, float> originalLightIntensity = new Dictionary<Light, float>();
         private PostProcessVolume customPPVolume;
         private ColorGrading customColorGrading;
+        private PostProcessVolume customAOVolume;
+        private AmbientOcclusion customAO;
         private Texture2D opaqueBgTex;
         private Texture2D headerBgTex;
         private Texture2D borderStrokeTex;
@@ -514,6 +526,15 @@ namespace DandadanMatePlugin
                         case "RimR": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimR); break;
                         case "RimG": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimG); break;
                         case "RimB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimB); break;
+                        case "EnableDynamicAO": bool.TryParse(v, out cfgEnableDynamicAO); break;
+                        case "AOMode": int.TryParse(v, out cfgAOMode); break;
+                        case "AOIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOIntensity); break;
+                        case "AOThickness": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOThickness); break;
+                        case "AORadius": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAORadius); break;
+                        case "AODirectLight": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAODirectLight); break;
+                        case "AOR": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOR); break;
+                        case "AOG": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOG); break;
+                        case "AOB": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgAOB); break;
                         case "ModelOpacity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelOpacity); break;
                         case "OpacityMode": int.TryParse(v, out cfgOpacityMode); break;
                         case "ShowSpeechBubble": bool.TryParse(v, out cfgShowSpeechBubble); break;
@@ -693,6 +714,15 @@ namespace DandadanMatePlugin
                     $"RimR={cfgRimR.ToString(CultureInfo.InvariantCulture)}",
                     $"RimG={cfgRimG.ToString(CultureInfo.InvariantCulture)}",
                     $"RimB={cfgRimB.ToString(CultureInfo.InvariantCulture)}",
+                    $"EnableDynamicAO={cfgEnableDynamicAO}",
+                    $"AOMode={cfgAOMode}",
+                    $"AOIntensity={cfgAOIntensity.ToString(CultureInfo.InvariantCulture)}",
+                    $"AOThickness={cfgAOThickness.ToString(CultureInfo.InvariantCulture)}",
+                    $"AORadius={cfgAORadius.ToString(CultureInfo.InvariantCulture)}",
+                    $"AODirectLight={cfgAODirectLight.ToString(CultureInfo.InvariantCulture)}",
+                    $"AOR={cfgAOR.ToString(CultureInfo.InvariantCulture)}",
+                    $"AOG={cfgAOG.ToString(CultureInfo.InvariantCulture)}",
+                    $"AOB={cfgAOB.ToString(CultureInfo.InvariantCulture)}",
                     $"ModelOpacity={cfgModelOpacity.ToString(CultureInfo.InvariantCulture)}",
                     $"OpacityMode={cfgOpacityMode}",
                     $"ShowSpeechBubble={cfgShowSpeechBubble}",
@@ -1669,6 +1699,63 @@ namespace DandadanMatePlugin
                 );
                 customColorGrading.satVsSatCurve.Override(new Spline(curve, 0.5f, false, new Vector2(0f, 1f)));
             }
+            ApplyAmbientOcclusion();
+        }
+
+        private void ApplyAmbientOcclusion()
+        {
+            try
+            {
+                var cam = Camera.main;
+                if (cam == null) return;
+                var ppLayer = cam.GetComponent<PostProcessLayer>();
+                if (ppLayer == null) return;
+
+                if (cfgEnableDynamicAO)
+                    cam.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.DepthNormals;
+
+                if (customAOVolume == null)
+                {
+                    var volGo = new GameObject("DandadanAmbientOcclusionVolume");
+                    DontDestroyOnLoad(volGo);
+                    int layerMask = ppLayer.volumeLayer.value;
+                    for (int i = 0; i < 32; i++)
+                    {
+                        if ((layerMask & (1 << i)) != 0) { volGo.layer = i; break; }
+                    }
+                    customAOVolume = volGo.AddComponent<PostProcessVolume>();
+                    customAOVolume.isGlobal = true;
+                    customAOVolume.priority = 101f;
+                    var profile = ScriptableObject.CreateInstance<PostProcessProfile>();
+                    customAO = profile.AddSettings<AmbientOcclusion>();
+                    customAO.enabled.Override(true);
+                    customAOVolume.sharedProfile = profile;
+                }
+
+                // Disable MateEngineX's stock AO object while ours is active so they never double-darken
+                if (cfgEnableDynamicAO)
+                {
+                    var toggles = FindFirstObjectByType<SettingsHandlerToggles>(FindObjectsInactive.Include);
+                    if (toggles != null && GetField(toggles, "ambientOcclusionObject") is GameObject stockAo && stockAo != null && stockAo.activeSelf)
+                        stockAo.SetActive(false);
+                }
+
+                customAOVolume.enabled = cfgEnableDynamicAO;
+                if (customAO != null)
+                {
+                    customAO.active = cfgEnableDynamicAO;
+                    customAO.enabled.Override(cfgEnableDynamicAO);
+                    customAO.mode.Override(cfgAOMode == 1 ? AmbientOcclusionMode.ScalableAmbientObscurance : AmbientOcclusionMode.MultiScaleVolumetricObscurance);
+                    customAO.intensity.Override(Mathf.Clamp(cfgAOIntensity, 0f, 4f));
+                    customAO.thicknessModifier.Override(Mathf.Clamp(cfgAOThickness, 1f, 10f));
+                    customAO.radius.Override(Mathf.Clamp(cfgAORadius, 0.02f, 2f));
+                    customAO.directLightingStrength.Override(Mathf.Clamp01(cfgAODirectLight));
+                    customAO.ambientOnly.Override(false);
+                    customAO.color.Override(new Color(Mathf.Clamp01(cfgAOR), Mathf.Clamp01(cfgAOG), Mathf.Clamp01(cfgAOB), 1f));
+                    customAO.quality.Override(AmbientOcclusionQuality.High);
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"ApplyAmbientOcclusion error: {ex.Message}"); }
         }
 
         private void SetRenderersEnabled(GameObject go, bool enabled)
@@ -4152,6 +4239,40 @@ namespace DandadanMatePlugin
                     sliderTextBufs.Clear();
                     ApplyRimLight();
                     SaveConfig();
+                }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(4);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("DYNAMIC AMBIENT OCCLUSION", "#A5B4FC");
+                bool newAO = GUILayout.Toggle(cfgEnableDynamicAO, " Enable Dynamic AO (real-time crease shadows)");
+                if (newAO != cfgEnableDynamicAO) { cfgEnableDynamicAO = newAO; ApplyAmbientOcclusion(); SaveConfig(); }
+                if (cfgEnableDynamicAO)
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("AO Mode:", GUILayout.Width(84));
+                    if (GUILayout.Button(cfgAOMode == 0 ? "[MSVO Crisp]" : "MSVO Crisp")) { cfgAOMode = 0; ApplyAmbientOcclusion(); SaveConfig(); }
+                    if (GUILayout.Button(cfgAOMode == 1 ? "[SAO Radius]" : "SAO Radius")) { cfgAOMode = 1; ApplyAmbientOcclusion(); SaveConfig(); }
+                    GUILayout.EndHorizontal();
+
+                    bool aoChg = DrawSlider("AO Intens", ref cfgAOIntensity, 0f, 4f, 1.25f);
+                    if (cfgAOMode == 0)
+                        aoChg |= DrawSlider("AO Thick", ref cfgAOThickness, 1f, 10f, 2.0f);
+                    else
+                        aoChg |= DrawSlider("AO Radius", ref cfgAORadius, 0.02f, 1.5f, 0.25f);
+                    aoChg |= DrawSlider("AO Direct", ref cfgAODirectLight, 0f, 1f, 0.35f) |
+                             DrawSlider("AO Tint R", ref cfgAOR, 0f, 1f, 0.14f) |
+                             DrawSlider("AO Tint G", ref cfgAOG, 0f, 1f, 0.10f) |
+                             DrawSlider("AO Tint B", ref cfgAOB, 0f, 1f, 0.18f);
+                    if (aoChg) { ApplyAmbientOcclusion(); SaveConfig(); }
+                    if (GUILayout.Button("Reset Dynamic AO"))
+                    {
+                        cfgAOMode = 0; cfgAOIntensity = 1.25f; cfgAOThickness = 2.0f; cfgAORadius = 0.25f;
+                        cfgAODirectLight = 0.35f; cfgAOR = 0.14f; cfgAOG = 0.10f; cfgAOB = 0.18f;
+                        sliderTextBufs.Clear();
+                        ApplyAmbientOcclusion();
+                        SaveConfig();
+                    }
                 }
                 GUILayout.EndVertical();
 
