@@ -1489,6 +1489,52 @@ namespace DandadanMatePlugin
             statusMessage = $"Auto-Husbando: {(shouldBeMale ? "ON (Male)" : "OFF (Female)")}";
         }
 
+        private AvatarScaleController cachedScaleCtrl = null;
+
+        private void EnforceAvatarScaleLimits()
+        {
+            if (fallAnimRunning) return;
+            float lo = Mathf.Clamp(cfgMinAvatarScale, 0.05f, 2.9f);
+            float hi = Mathf.Clamp(cfgMaxAvatarScale, lo + 0.05f, 3.0f);
+            if (cachedScaleCtrl == null)
+                cachedScaleCtrl = FindFirstObjectByType<AvatarScaleController>(FindObjectsInactive.Include);
+            if (cachedScaleCtrl == null) return;
+
+            if (GetField(cachedScaleCtrl, "minSize") is float curMin && Mathf.Abs(curMin - lo) > 0.0005f)
+                SetField(cachedScaleCtrl, "minSize", lo);
+            if (GetField(cachedScaleCtrl, "maxSize") is float curMax && Mathf.Abs(curMax - hi) > 0.0005f)
+                SetField(cachedScaleCtrl, "maxSize", hi);
+
+            var sl = GetField(cachedScaleCtrl, "avatarSizeSlider") as UnityEngine.UI.Slider;
+            if (sl != null)
+            {
+                if (Mathf.Abs(sl.minValue - lo) > 0.0005f) sl.minValue = lo;
+                if (Mathf.Abs(sl.maxValue - hi) > 0.0005f) sl.maxValue = hi;
+                float slClamped = Mathf.Clamp(sl.value, lo, hi);
+                if (Mathf.Abs(slClamped - sl.value) > 0.0005f) sl.SetValueWithoutNotify(slClamped);
+            }
+
+            if (GetField(cachedScaleCtrl, "targetSize") is float ts)
+            {
+                float cts = Mathf.Clamp(ts, lo, hi);
+                if (Mathf.Abs(cts - ts) > 0.0005f)
+                    SetField(cachedScaleCtrl, "targetSize", cts);
+            }
+
+            if (GetField(cachedScaleCtrl, "modelRoot") is Transform mr && mr != null)
+            {
+                float curS = mr.localScale.x;
+                float clampedS = Mathf.Clamp(curS, lo, hi);
+                if (Mathf.Abs(clampedS - curS) > 0.001f)
+                    mr.localScale = Vector3.one * clampedS;
+                if (GetField(cachedScaleCtrl, "currentModel") is GameObject cm && cm != null && cm.transform != mr)
+                {
+                    if (Mathf.Abs(cm.transform.localScale.x - 1f) > 0.001f)
+                        cm.transform.localScale = Vector3.one;
+                }
+            }
+        }
+
         private void UnlockAvatarScaleLimits()
         {
             try
@@ -3093,7 +3139,7 @@ namespace DandadanMatePlugin
                     if (GetCurrentMonitorInfoEx(out RECT chkMon, out RECT chkWork, out int _))
                     {
                         float maxAllowedY = ComputeMaxAllowedWinY(Mathf.Max(1, wr.Bottom - wr.Top), chkWork.Bottom);
-                        if (!float.IsNaN(maxAllowedY) && wr.Top > maxAllowedY + 14f)
+                        if ((!float.IsNaN(maxAllowedY) && wr.Top > maxAllowedY + 14f) || wr.Top > chkWork.Bottom - 200)
                             belowFloor = true;
                     }
                     if (!belowFloor && (!cfgHasSavedWinPos || wr.Left != cfgSavedWinX || wr.Top != cfgSavedWinY))
@@ -3457,7 +3503,7 @@ namespace DandadanMatePlugin
                                     int minX = work.Left + 100 - w / 2;
                                     int maxX = work.Right - 100 - w / 2;
                                     int minY = work.Top - 120;
-                                    int maxY = work.Top + 260;
+                                    int maxY = work.Top + 120;
                                     targetX = Mathf.Clamp(targetX, minX, maxX);
                                     targetY = Mathf.Clamp(targetY, minY, maxY);
                                 }
@@ -4995,6 +5041,9 @@ namespace DandadanMatePlugin
                 if (!string.IsNullOrEmpty(lockedLFootPoseKey)) lockedLFootPoseKey = "";
                 if (!string.IsNullOrEmpty(lockedRFootPoseKey)) lockedRFootPoseKey = "";
             }
+
+            // Continuously enforce user Min/Max Scale limits so animation changes or MateEngineX reloads never bypass them
+            EnforceAvatarScaleLimits();
 
             // Auto Foot Floor IK (plants grounded feet flat on the floor with 2-bone knee IK + sole leveling)
             if (cfgAutoFootFloorIK && anim != null && anim.isHuman && !sittingOrDrag)
