@@ -4050,8 +4050,21 @@ namespace DandadanMatePlugin
         private string GetActiveSitClipKey(Animator anim)
         {
             if (anim == null) return "";
+            // #COMPASS humanoid animations are always standing/action poses, NEVER sitting!
+            if (mainCompassRunner.Active) return "";
             try
             {
+                // If user manually locked/played a non-sitting clip via PlayableGraph, she is NOT sitting
+                if (mainGraphActive && !string.IsNullOrEmpty(manualAnimClipName))
+                {
+                    bool manualIsSit =
+                        manualAnimClipName.IndexOf("sit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        manualAnimClipName.IndexOf("window_lay", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!manualIsSit) return "";
+                    var mChars = manualAnimClipName.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray();
+                    return mChars.Length > 0 ? new string(mChars) : manualAnimClipName;
+                }
+
                 bool isSitting = false;
                 var wh = FindFirstObjectByType<AvatarWindowHandler>();
                 if (wh != null && GetField(wh, "wasSitting") is bool ws && ws)
@@ -4063,31 +4076,38 @@ namespace DandadanMatePlugin
                         isSitting = true;
                 }
 
-                // Also detect sitting directly by active clip name (or manual override clip)
+                // Read actual active Animator clip name
                 string clipName = "";
-                if (mainGraphActive && !string.IsNullOrEmpty(manualAnimClipName))
+                var clips = anim.GetCurrentAnimatorClipInfo(0);
+                if (clips != null && clips.Length > 0)
                 {
-                    clipName = manualAnimClipName;
-                }
-                else
-                {
-                    var clips = anim.GetCurrentAnimatorClipInfo(0);
-                    if (clips != null && clips.Length > 0)
+                    foreach (var ci in clips)
                     {
-                        foreach (var ci in clips)
+                        if (ci.clip != null)
                         {
-                            if (ci.clip != null)
-                            {
-                                clipName = ci.clip.name;
-                                break;
-                            }
+                            clipName = ci.clip.name;
+                            break;
                         }
                     }
                 }
-                if (!isSitting && !string.IsNullOrEmpty(clipName) &&
+                bool clipLooksSit = !string.IsNullOrEmpty(clipName) &&
                     (clipName.IndexOf("sit", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                     clipName.IndexOf("window_lay", StringComparison.OrdinalIgnoreCase) >= 0))
+                     clipName.IndexOf("window_lay", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                if (clipLooksSit)
                     isSitting = true;
+                else if (!string.IsNullOrEmpty(clipName))
+                {
+                    // If the active clip is explicitly a standing/idle/dance/walk/drag clip,
+                    // don't let a stale IsSitting/wasSitting flag keep the 3D taskbar Z-depth quad alive!
+                    if (clipName.IndexOf("idle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        clipName.IndexOf("stand", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        clipName.IndexOf("dance", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        clipName.IndexOf("walk", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        clipName.IndexOf("run", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        clipName.IndexOf("drag", StringComparison.OrdinalIgnoreCase) >= 0)
+                        isSitting = false;
+                }
 
                 if (!isSitting) return "";
 
@@ -4633,17 +4653,19 @@ namespace DandadanMatePlugin
                     }
                 }
             }
+            // Always keep MateEngineX's built-in Occluder quads disabled so they never Z-slice the avatar
+            // when standing, dancing, or playing #COMPASS anims (our own taskbarDepthQuad handles sitting cleanly).
             for (int i = 0; i < cachedOccluderRenderers.Count; i++)
             {
                 var r = cachedOccluderRenderers[i];
-                if (r != null && isSittingNow && r.enabled) r.enabled = false;
+                if (r != null && r.enabled) r.enabled = false;
             }
 
             // Custom precision 3D Depth-Mask Quad (works on BOTH Taskbar AND App Windows!):
             // Writes ONLY to the Z-buffer (Blend Zero One, ZWrite On, queue 1990) across [0..surfaceTopPx].
             // Anything in front of quadZ (knees, shins, shoes, hands) renders OVER the taskbar/window;
             // anything behind quadZ (back skirt, hips, back hair) is hidden BEHIND it!
-            bool showDepthQuad = isSittingNow && !clipThisPose && cfgEnable3DTaskbarDepth && Camera.main != null;
+            bool showDepthQuad = isSittingNow && !mainCompassRunner.Active && !clipThisPose && cfgEnable3DTaskbarDepth && Camera.main != null;
             if (showDepthQuad)
             {
                 if (taskbarDepthQuad == null)
