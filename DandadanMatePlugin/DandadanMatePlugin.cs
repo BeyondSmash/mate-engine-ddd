@@ -1490,6 +1490,8 @@ namespace DandadanMatePlugin
         }
 
         private AvatarScaleController cachedScaleCtrl = null;
+        private SettingsHandlerSliders cachedSettingsSliders = null;
+        private float liveFloorGuardTimer = 0f;
 
         private void EnforceAvatarScaleLimits()
         {
@@ -1498,6 +1500,8 @@ namespace DandadanMatePlugin
             float hi = Mathf.Clamp(cfgMaxAvatarScale, lo + 0.05f, 3.0f);
             if (cachedScaleCtrl == null)
                 cachedScaleCtrl = FindFirstObjectByType<AvatarScaleController>(FindObjectsInactive.Include);
+            if (cachedSettingsSliders == null)
+                cachedSettingsSliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
             if (cachedScaleCtrl == null) return;
 
             if (GetField(cachedScaleCtrl, "minSize") is float curMin && Mathf.Abs(curMin - lo) > 0.0005f)
@@ -1510,13 +1514,22 @@ namespace DandadanMatePlugin
             {
                 if (Mathf.Abs(sl.minValue - lo) > 0.0005f) sl.minValue = lo;
                 if (Mathf.Abs(sl.maxValue - hi) > 0.0005f) sl.maxValue = hi;
-                float slClamped = Mathf.Clamp(sl.value, lo, hi);
-                if (Mathf.Abs(slClamped - sl.value) > 0.0005f) sl.SetValueWithoutNotify(slClamped);
+            }
+            if (cachedSettingsSliders != null)
+            {
+                var ssl = GetField(cachedSettingsSliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
+                if (ssl != null)
+                {
+                    if (Mathf.Abs(ssl.minValue - lo) > 0.0005f) ssl.minValue = lo;
+                    if (Mathf.Abs(ssl.maxValue - hi) > 0.0005f) ssl.maxValue = hi;
+                }
             }
 
+            float targetClamped = -1f;
             if (GetField(cachedScaleCtrl, "targetSize") is float ts)
             {
                 float cts = Mathf.Clamp(ts, lo, hi);
+                targetClamped = cts;
                 if (Mathf.Abs(cts - ts) > 0.0005f)
                     SetField(cachedScaleCtrl, "targetSize", cts);
             }
@@ -1527,6 +1540,9 @@ namespace DandadanMatePlugin
                 float clampedS = Mathf.Clamp(curS, lo, hi);
                 if (Mathf.Abs(clampedS - curS) > 0.001f)
                     mr.localScale = Vector3.one * clampedS;
+                else if (targetClamped > 0.04f && sl != null && Mathf.Abs(sl.value - targetClamped) < 0.01f && Mathf.Abs(curS - targetClamped) > 0.03f)
+                    mr.localScale = Vector3.one * targetClamped;
+
                 if (GetField(cachedScaleCtrl, "currentModel") is GameObject cm && cm != null && cm.transform != mr)
                 {
                     if (Mathf.Abs(cm.transform.localScale.x - 1f) > 0.001f)
@@ -3502,8 +3518,8 @@ namespace DandadanMatePlugin
                                     // Always keep avatar center visible on the TARGET monitor's work area!
                                     int minX = work.Left + 100 - w / 2;
                                     int maxX = work.Right - 100 - w / 2;
-                                    int minY = work.Top - 120;
-                                    int maxY = work.Top + 120;
+                                    int minY = work.Top - 80;
+                                    int maxY = work.Top + 60;
                                     targetX = Mathf.Clamp(targetX, minX, maxX);
                                     targetY = Mathf.Clamp(targetY, minY, maxY);
                                 }
@@ -4258,9 +4274,9 @@ namespace DandadanMatePlugin
                     if (targetH > oldH + 16)
                     {
                         int newX = wr.Left - (targetW - oldW) / 2;
-                        int newY = wr.Top - (targetH - oldH) / 2;
+                        int newY = monR.Top;
                         MoveWindow(hwnd, newX, newY, targetW, targetH, true);
-                        DandadanBootstrap.Log($"Expanded transparent canvas via MoveWindow: {oldW}x{oldH} -> {targetW}x{targetH} (origFov={origCamFov:F2})");
+                        DandadanBootstrap.Log($"Expanded transparent canvas via MoveWindow: {oldW}x{oldH} -> {targetW}x{targetH} at Y={newY} (origFov={origCamFov:F2})");
                     }
                 }
             }
@@ -4311,17 +4327,17 @@ namespace DandadanMatePlugin
                 anim.GetBoneTransform(HumanBodyBones.LeftLowerLeg),
                 anim.GetBoneTransform(HumanBodyBones.LeftFoot),
                 anim.GetBoneTransform(HumanBodyBones.LeftToes),
-                floorY, sc, avForward);
+                floorY, sc, avForward, true);
 
             SolveSingleFootFloorIK(
                 anim.GetBoneTransform(HumanBodyBones.RightUpperLeg),
                 anim.GetBoneTransform(HumanBodyBones.RightLowerLeg),
                 anim.GetBoneTransform(HumanBodyBones.RightFoot),
                 anim.GetBoneTransform(HumanBodyBones.RightToes),
-                floorY, sc, avForward);
+                floorY, sc, avForward, false);
         }
 
-        private void SolveSingleFootFloorIK(Transform upperLeg, Transform lowerLeg, Transform foot, Transform toes, float floorY, float sc, Vector3 avForward)
+        private void SolveSingleFootFloorIK(Transform upperLeg, Transform lowerLeg, Transform foot, Transform toes, float floorY, float sc, Vector3 avForward, bool isLeft)
         {
             if (foot == null) return;
             float restAnkleH = (toes != null ? Mathf.Abs(toes.localPosition.y) : 0.085f) * sc;
@@ -4332,69 +4348,32 @@ namespace DandadanMatePlugin
             float w = 1f - Mathf.InverseLerp(0.05f * sc, 0.17f * sc, heightAbove);
             if (w <= 0.001f) return;
 
-            // Save animated foot world rotation before 2-bone leg IK moves the shin
+            // 1. Pure ankle + toe floor-leveling (no unstable straight-leg knee-plane flipping / twitching!):
+            // Flattens shoe sole parallel to horizontal floor while preserving natural foot yaw.
             Quaternion origFootRot = foot.rotation;
-
-            // 1. 2-Bone Analytical Leg IK: prevent floor sinking and gently plant near-floor ankles onto targetAnkleY
-            if (upperLeg != null && lowerLeg != null && heightAbove < 0.045f * sc)
-            {
-                float ikW = (heightAbove < 0f) ? 1f : (1f - Mathf.InverseLerp(0.0f, 0.045f * sc, heightAbove));
-                Vector3 hipPos = upperLeg.position;
-                Vector3 kneePos = lowerLeg.position;
-                Vector3 anklePos = foot.position;
-                Vector3 targetPos = new Vector3(anklePos.x, Mathf.Lerp(anklePos.y, targetAnkleY, ikW), anklePos.z);
-
-                if (Mathf.Abs(targetPos.y - anklePos.y) > 0.0015f * sc)
-                {
-                    float len1 = Vector3.Distance(hipPos, kneePos);
-                    float len2 = Vector3.Distance(kneePos, anklePos);
-                    if (len1 > 0.01f && len2 > 0.01f)
-                    {
-                        Vector3 toTarget = targetPos - hipPos;
-                        float maxReach = (len1 + len2) * 0.996f;
-                        float minReach = Mathf.Abs(len1 - len2) + 0.005f * sc;
-                        float dist = Mathf.Clamp(toTarget.magnitude, minReach, maxReach);
-                        Vector3 dir = toTarget.normalized;
-
-                        // Determine anatomical knee-bend plane (prefer current knee bend, fall back to avatar forward)
-                        Vector3 curShinPlane = Vector3.Cross(anklePos - hipPos, kneePos - hipPos);
-                        Vector3 bendAxis;
-                        if (curShinPlane.sqrMagnitude > 1e-6f)
-                            bendAxis = curShinPlane.normalized;
-                        else
-                        {
-                            Vector3 fallback = Vector3.Cross(dir, avForward);
-                            bendAxis = (fallback.sqrMagnitude > 1e-6f) ? fallback.normalized : Vector3.right;
-                        }
-                        // Ensure knee bends forward (positive dot with avForward)
-                        Vector3 kneeDirCheck = Vector3.Cross(bendAxis, dir);
-                        if (Vector3.Dot(kneeDirCheck, avForward) < 0f)
-                            bendAxis = -bendAxis;
-
-                        float cosHip = Mathf.Clamp((len1 * len1 + dist * dist - len2 * len2) / (2f * len1 * dist), -1f, 1f);
-                        float hipAngleDeg = Mathf.Acos(cosHip) * 57.2957795f;
-                        Vector3 desiredUpperDir = Quaternion.AngleAxis(hipAngleDeg, bendAxis) * dir;
-                        Vector3 curUpperDir = (kneePos - hipPos).normalized;
-                        if (curUpperDir.sqrMagnitude > 1e-6f)
-                            upperLeg.rotation = Quaternion.FromToRotation(curUpperDir, desiredUpperDir) * upperLeg.rotation;
-
-                        // Aim lower leg from updated knee to targetPos
-                        Vector3 newKneePos = lowerLeg.position;
-                        Vector3 curLowerDir = (foot.position - newKneePos).normalized;
-                        Vector3 desiredLowerDir = (targetPos - newKneePos).normalized;
-                        if (curLowerDir.sqrMagnitude > 1e-6f && desiredLowerDir.sqrMagnitude > 1e-6f)
-                            lowerLeg.rotation = Quaternion.FromToRotation(curLowerDir, desiredLowerDir) * lowerLeg.rotation;
-                    }
-                }
-            }
-
-            // 2. Flatten shoe sole parallel to horizontal floor (preserves natural foot yaw, removes tiptoe pitch & ankle roll)
             Quaternion flatFootRot = Quaternion.FromToRotation(origFootRot * Vector3.up, Vector3.up) * origFootRot;
             foot.rotation = Quaternion.Slerp(origFootRot, flatFootRot, w);
 
-            // 3. Relax toes flat onto the floor
+            // 2. Prevent pigeon-toed / foot-into-foot inward yaw clipping (common in #COMPASS animations)
             if (toes != null)
+            {
+                Vector3 toeDir = toes.position - foot.position;
+                toeDir.y = 0f;
+                Vector3 fwdFlat = avForward;
+                fwdFlat.y = 0f;
+                if (toeDir.sqrMagnitude > 1e-5f && fwdFlat.sqrMagnitude > 1e-5f)
+                {
+                    Vector3 a = fwdFlat.normalized;
+                    Vector3 b = toeDir.normalized;
+                    float yawDeg = Mathf.Atan2(Vector3.Dot(Vector3.Cross(a, b), Vector3.up), Vector3.Dot(a, b)) * 57.2957795f;
+                    // Left foot inward = positive yaw (toward right); Right foot inward = negative yaw (toward left)
+                    float clampedYaw = isLeft ? Mathf.Clamp(yawDeg, -45f, 8f) : Mathf.Clamp(yawDeg, -8f, 45f);
+                    float yawFix = (clampedYaw - yawDeg) * w;
+                    if (Mathf.Abs(yawFix) > 0.25f)
+                        foot.rotation = Quaternion.AngleAxis(yawFix, Vector3.up) * foot.rotation;
+                }
                 toes.localRotation = Quaternion.Slerp(toes.localRotation, Quaternion.identity, w);
+            }
         }
 
         private void UpdateCoatLapDrape(GameObject currAvatar, Animator anim)
@@ -5042,10 +5021,56 @@ namespace DandadanMatePlugin
                 if (!string.IsNullOrEmpty(lockedRFootPoseKey)) lockedRFootPoseKey = "";
             }
 
+            // Live on-screen guardrail (every 0.25s when not dragging):
+            // 1) Never let the top edge of the Unity window chop off her head/torso (slide window top up toward work.Top).
+            // 2) Never let her feet/seat sink below the taskbar (work.Bottom).
+            bool guardDragging = false;
+            var whGuard = FindFirstObjectByType<AvatarWindowHandler>();
+            if (whGuard != null && GetField(whGuard, "wasDragging") is bool gwd && gwd) guardDragging = true;
+            if (startupRevealed && !fallAnimRunning && !avatarHidden && !hiddenByFullscreen && !guardDragging)
+            {
+                liveFloorGuardTimer += Time.deltaTime;
+                if (liveFloorGuardTimer >= 0.25f)
+                {
+                    liveFloorGuardTimer = 0f;
+                    IntPtr gHwnd = GetUnityHwnd();
+                    var gCam = Camera.main;
+                    if (gHwnd != IntPtr.Zero && gCam != null && GetWindowRect(gHwnd, out RECT gwr) && GetCurrentMonitorInfoEx(out RECT gMon, out RECT gWork, out int _))
+                    {
+                        int gWinW = Mathf.Max(1, gwr.Right - gwr.Left);
+                        int gWinH = Mathf.Max(1, gwr.Bottom - gwr.Top);
+                        int desiredY = gwr.Top;
+
+                        // Check if head is clipped above the top edge of the Unity window
+                        if (anim != null && anim.isHuman)
+                        {
+                            var hd = anim.GetBoneTransform(HumanBodyBones.Head);
+                            if (hd != null)
+                            {
+                                Vector3 hsp = gCam.WorldToScreenPoint(hd.position + Vector3.up * (0.22f * Mathf.Max(0.2f, currAvatar.transform.lossyScale.y)));
+                                if (hsp.z > 0.01f && hsp.y > gCam.pixelHeight - 8f && desiredY > gWork.Top)
+                                {
+                                    float overPx = (hsp.y - (gCam.pixelHeight - 16f)) * ((float)gWinH / Mathf.Max(1, gCam.pixelHeight));
+                                    desiredY = Mathf.Max(gWork.Top, Mathf.RoundToInt(desiredY - overPx));
+                                }
+                            }
+                        }
+
+                        // Check if feet/seat are below the taskbar floor
+                        float maxWinY = ComputeMaxAllowedWinY(gWinH, gWork.Bottom);
+                        if (!float.IsNaN(maxWinY) && desiredY > maxWinY + 8f)
+                            desiredY = Mathf.RoundToInt(maxWinY);
+
+                        if (Mathf.Abs(desiredY - gwr.Top) > 4)
+                            MoveWindow(gHwnd, gwr.Left, desiredY, gWinW, gWinH, true);
+                    }
+                }
+            }
+
             // Continuously enforce user Min/Max Scale limits so animation changes or MateEngineX reloads never bypass them
             EnforceAvatarScaleLimits();
 
-            // Auto Foot Floor IK (plants grounded feet flat on the floor with 2-bone knee IK + sole leveling)
+            // Auto Foot Floor IK (smooth twitch-free sole leveling when grounded, works on both stock and #COMPASS anims)
             if (cfgAutoFootFloorIK && anim != null && anim.isHuman && !sittingOrDrag)
             {
                 try
@@ -5054,8 +5079,8 @@ namespace DandadanMatePlugin
                 }
                 catch { }
             }
-            // Manual Foot pitch adjustment (used when Auto Foot Floor IK is OFF)
-            else if (Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag)
+            // Manual Foot pitch adjustment (also applies on top of Auto Foot Floor IK and #COMPASS Dandadan anims!)
+            if (Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag)
             {
                 try
                 {
