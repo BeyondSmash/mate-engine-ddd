@@ -2969,12 +2969,24 @@ namespace DandadanMatePlugin
                 for (int i = 0; i < mats.Length; i++)
                 {
                     var m = mats[i];
-                    if (m == null || !m.HasProperty("_MainTex_ST")) continue;
+                    if (m == null) continue;
                     string mn = m.name.ToLowerInvariant();
                     if (mn.Contains("face_eyes") && !mn.Contains("closed") && eyeRow >= 0)
-                        m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, -eyeRow / 16f));
+                    {
+                        float offY = -eyeRow / 16f;
+                        if (m.HasProperty("_MainTex_ST")) m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, offY));
+                        if (m.HasProperty("_ShadeTexture_ST")) m.SetVector("_ShadeTexture_ST", new Vector4(1f, 1f, 0f, offY));
+                        if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", new Vector2(0f, offY));
+                        if (m.HasProperty("_ShadeTexture")) m.SetTextureOffset("_ShadeTexture", new Vector2(0f, offY));
+                    }
                     else if (mn.Contains("face_mouth") && mouthRow >= 0)
-                        m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, -mouthRow / 16f));
+                    {
+                        float offY = -mouthRow / 16f;
+                        if (m.HasProperty("_MainTex_ST")) m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, offY));
+                        if (m.HasProperty("_ShadeTexture_ST")) m.SetVector("_ShadeTexture_ST", new Vector4(1f, 1f, 0f, offY));
+                        if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", new Vector2(0f, offY));
+                        if (m.HasProperty("_ShadeTexture")) m.SetTextureOffset("_ShadeTexture", new Vector2(0f, offY));
+                    }
                 }
             }
         }
@@ -3552,6 +3564,15 @@ namespace DandadanMatePlugin
                         var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
                         if (sl != null) sl.SetValueWithoutNotify(safeScale);
                     }
+                    // Also sync MateEngineX's own SaveLoadHandler.Instance.data.avatarSize so its delayed
+                    // ApplyAllSettingsToAllAvatars() (~1-2s after startup) never pops the avatar bigger!
+                    try
+                    {
+                        var slh = SaveLoadHandler.Instance;
+                        if (slh != null && slh.data != null)
+                            slh.data.avatarSize = safeScale;
+                    }
+                    catch { }
                 }
                 // Restore sitting state if avatar was sitting before restart
                 if (cfgSavedWasSitting && !mainCompassRunner.Active && !mainGraphActive)
@@ -3961,7 +3982,8 @@ namespace DandadanMatePlugin
 
             // Speech bubble timer + live voice facial expressions/lip-sync
             if (speechBubbleTimer > 0f) speechBubbleTimer -= Time.deltaTime;
-            UpdateVoiceExpressions(currAvatar);
+            // Voice-driven mouth/eye expressions run in LateUpdate (after VRMBlendShapeProxy.LateUpdate!)
+            // UpdateVoiceExpressions(currAvatar);
 
             // Detect live resolution/aspect ratio changes (e.g. Parsec connect/disconnect) and re-anchor + re-sync Sit Y-Off
             if (sessionRestored)
@@ -5092,11 +5114,21 @@ namespace DandadanMatePlugin
                         if (!float.IsNaN(maxWinY) && desiredY > maxWinY + 8f)
                             desiredY = Mathf.RoundToInt(maxWinY);
 
+                        // Never let MateEngineX push the transparent overlay window itself down onto/below the taskbar
+                        // (e.g. when toggling Snap Standing to Taskbar Top), which pushes the IMGUI menu off-screen!
+                        int maxOverlayTop = gWork.Top + 120;
+                        if (desiredY > maxOverlayTop)
+                            desiredY = maxOverlayTop;
+
                         if (Mathf.Abs(desiredY - gwr.Top) > 4)
                             MoveWindow(gHwnd, gwr.Left, desiredY, gWinW, gWinH, true);
                     }
                 }
             }
+
+            // Apply voice-correlated mouth & eye expressions AFTER VRMBlendShapeProxy.LateUpdate()
+            // so VRM's MaterialValueBinding doesn't reset _MainTex_ST back to (1,1,0,0) before rendering!
+            UpdateVoiceExpressions(currAvatar);
 
             // Continuously enforce user Min/Max Scale limits so animation changes or MateEngineX reloads never bypass them
             EnforceAvatarScaleLimits();
