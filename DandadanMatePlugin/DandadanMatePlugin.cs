@@ -4843,14 +4843,19 @@ namespace DandadanMatePlugin
                         var ll = anim.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
                         var lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
                         var lt = anim.GetBoneTransform(HumanBodyBones.LeftToes);
-                        if (!string.Equals(lockedLFootPoseKey, activeSitClipKey, StringComparison.OrdinalIgnoreCase))
+                        if (!string.Equals(lockedLFootPoseKey, activeSitClipKey, StringComparison.OrdinalIgnoreCase) && !anim.IsInTransition(0))
                         {
                             lockedLFootPoseKey = activeSitClipKey;
-                            if (ll != null) lockedLLowerLegRot = ll.localRotation;
-                            if (lf != null) lockedLFootRot = lf.localRotation;
+                            if (ll != null)
+                            {
+                                // Keep only clean knee-bend pitch (strip sideways shin twist that rotates the foot 90 deg)
+                                float bendX = ll.localRotation.eulerAngles.x;
+                                lockedLLowerLegRot = Quaternion.Euler(bendX, 0f, 0f);
+                            }
                         }
-                        if (ll != null) ll.localRotation = lockedLLowerLegRot;
-                        if (lf != null) lf.localRotation = lockedLFootRot;
+                        if (ll != null && string.Equals(lockedLFootPoseKey, activeSitClipKey, StringComparison.OrdinalIgnoreCase))
+                            ll.localRotation = lockedLLowerLegRot;
+                        if (lf != null) lf.localRotation = Quaternion.identity;
                         if (lt != null) lt.localRotation = Quaternion.identity;
                     }
                     else if (!string.IsNullOrEmpty(lockedLFootPoseKey))
@@ -4862,14 +4867,19 @@ namespace DandadanMatePlugin
                         var rl = anim.GetBoneTransform(HumanBodyBones.RightLowerLeg);
                         var rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
                         var rt = anim.GetBoneTransform(HumanBodyBones.RightToes);
-                        if (!string.Equals(lockedRFootPoseKey, activeSitClipKey, StringComparison.OrdinalIgnoreCase))
+                        if (!string.Equals(lockedRFootPoseKey, activeSitClipKey, StringComparison.OrdinalIgnoreCase) && !anim.IsInTransition(0))
                         {
                             lockedRFootPoseKey = activeSitClipKey;
-                            if (rl != null) lockedRLowerLegRot = rl.localRotation;
-                            if (rf != null) lockedRFootRot = rf.localRotation;
+                            if (rl != null)
+                            {
+                                // Keep only clean knee-bend pitch (strip sideways shin twist that rotates the foot 90 deg)
+                                float bendX = rl.localRotation.eulerAngles.x;
+                                lockedRLowerLegRot = Quaternion.Euler(bendX, 0f, 0f);
+                            }
                         }
-                        if (rl != null) rl.localRotation = lockedRLowerLegRot;
-                        if (rf != null) rf.localRotation = lockedRFootRot;
+                        if (rl != null && string.Equals(lockedRFootPoseKey, activeSitClipKey, StringComparison.OrdinalIgnoreCase))
+                            rl.localRotation = lockedRLowerLegRot;
+                        if (rf != null) rf.localRotation = Quaternion.identity;
                         if (rt != null) rt.localRotation = Quaternion.identity;
                     }
                     else if (!string.IsNullOrEmpty(lockedRFootPoseKey))
@@ -4878,6 +4888,11 @@ namespace DandadanMatePlugin
                     }
                 }
                 catch { }
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(lockedLFootPoseKey)) lockedLFootPoseKey = "";
+                if (!string.IsNullOrEmpty(lockedRFootPoseKey)) lockedRFootPoseKey = "";
             }
 
             // Foot pitch adjustment (flatten toes/heels while standing)
