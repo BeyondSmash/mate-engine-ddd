@@ -5216,10 +5216,16 @@ namespace DandadanMatePlugin
                 hasPrevWinPos = true;
                 if (GetCurrentMonitorInfoEx(out RECT monR, out RECT workR, out _))
                 {
-                    minMenuX = Mathf.Max(minMenuX, (monR.Left - guiWr.Left) * dpiX + 6f);
-                    minMenuY = Mathf.Max(minMenuY, (monR.Top - guiWr.Top) * dpiY + 6f);
-                    maxMenuX = Mathf.Min(maxMenuX, (monR.Right - guiWr.Left) * dpiX - windowRect.width - 6f);
-                    maxMenuY = Mathf.Min(maxMenuY, (workR.Bottom - guiWr.Top) * dpiY - 60f);
+                    float visLeft = Mathf.Max(2f, (workR.Left - guiWr.Left) * dpiX + 6f);
+                    float visRight = Mathf.Min(Screen.width - 2f, (workR.Right - guiWr.Left) * dpiX - 6f);
+                    float visTop = Mathf.Max(2f, (workR.Top - guiWr.Top) * dpiY + 6f);
+                    float visBot = Mathf.Min(Screen.height - 2f, (workR.Bottom - guiWr.Top) * dpiY - 6f);
+                    float availH = Mathf.Max(260f, visBot - visTop);
+                    windowRect.height = Mathf.Min(680f, availH);
+                    minMenuX = visLeft;
+                    maxMenuX = Mathf.Max(visLeft, visRight - windowRect.width);
+                    minMenuY = visTop;
+                    maxMenuY = Mathf.Max(visTop, visBot - windowRect.height);
                 }
             }
             windowRect.x = Mathf.Clamp(windowRect.x, minMenuX, Mathf.Max(minMenuX, maxMenuX));
