@@ -4022,7 +4022,8 @@ namespace DandadanMatePlugin
             {
                 ApplyLockedAnimation();
             }
-            else if (cfgAutoAnimMode == 1 && !mainGraphActive && !mainCompassRunner.Active && !avatarHidden)
+            else if (cfgAutoAnimMode == 1 && !mainGraphActive && !mainCompassRunner.Active && !avatarHidden &&
+                     string.IsNullOrEmpty(activeSitClipKey) && !IsAvatarSittingOrDragging(GetCurrentAvatarAnimator()))
             {
                 float idleDuration = Mathf.Lerp(180f, 3f, Mathf.Clamp01(cfgNonIdleFreq));
                 poolIdleTimer += Time.deltaTime;
@@ -4228,6 +4229,30 @@ namespace DandadanMatePlugin
             return false;
         }
 
+        private float GetActualMonitorTaskbarHeightPx()
+        {
+            try
+            {
+                IntPtr hwnd = GetUnityHwnd();
+                if (hwnd != IntPtr.Zero)
+                {
+                    IntPtr hMon = MonitorFromWindow(hwnd, 2);
+                    var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                    if (GetMonitorInfo(hMon, ref mi))
+                    {
+                        int tbHeight = mi.rcMonitor.Bottom - mi.rcWork.Bottom;
+                        if (tbHeight > 0)
+                        {
+                            float dpiScale = (float)Screen.height / Mathf.Max(1, mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+                            return Mathf.Clamp(tbHeight * dpiScale, 1f, 140f);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return 48f;
+        }
+
         private float GetCurrentMonitorTaskbarPixels()
         {
             try
@@ -4247,13 +4272,11 @@ namespace DandadanMatePlugin
                     if (GetWindowRect(hwnd, out RECT winRect))
                     {
                         int winH = Mathf.Max(1, winRect.Bottom - winRect.Top);
-                        // Clamp overlap so a sunken/overshot window never feeds 1200px back into Snap Standing!
-                        int maxReasonableTb = Mathf.Max(tbHeight + 40, 140);
-                        int overlap = Mathf.Clamp(winRect.Bottom - mi.rcWork.Bottom, 0, maxReasonableTb);
+                        int overlap = winRect.Bottom - mi.rcWork.Bottom;
                         if (overlap > 0)
                         {
                             float dpiScale = (float)Screen.height / winH;
-                            return overlap * dpiScale;
+                            return Mathf.Clamp(overlap * dpiScale, 0f, Screen.height);
                         }
                         if (tbHeight > 0)
                         {
@@ -4740,7 +4763,7 @@ namespace DandadanMatePlugin
                 var cam = Camera.main;
                 if (cam != null)
                 {
-                    float tbPx = GetCurrentMonitorTaskbarPixels();
+                    float tbPx = GetActualMonitorTaskbarHeightPx();
                     float depth = Mathf.Abs(currAvatar.transform.position.z - cam.transform.position.z);
                     Vector3 bottomWorld = cam.ScreenToWorldPoint(new Vector3(Screen.width * 0.5f, 0f, depth));
                     Vector3 taskbarWorld = cam.ScreenToWorldPoint(new Vector3(Screen.width * 0.5f, tbPx, depth));
@@ -5084,11 +5107,12 @@ namespace DandadanMatePlugin
             if (whGuard != null && GetField(whGuard, "wasDragging") is bool gwd && gwd) guardDragging = true;
             if (startupRevealed && !fallAnimRunning && !avatarHidden && !hiddenByFullscreen && !guardDragging)
             {
-                // Immediate check every frame if the overlay window itself got shoved onto the taskbar (e.g. wr.Top > work.Top + 120)
+                // Emergency guard only if the overlay window itself got shoved near/onto the taskbar (wr.Top > work.Bottom - 300)
+                // Never interfere with normal sitting window heights (e.g. Y = 60..300) or it will tug-of-war with MateEngineX!
                 IntPtr fastHwnd = GetUnityHwnd();
                 if (fastHwnd != IntPtr.Zero && GetWindowRect(fastHwnd, out RECT fwr) && GetCurrentMonitorInfoEx(out RECT fMon, out RECT fWork, out int _))
                 {
-                    if (fwr.Top > fWork.Top + 120)
+                    if (fwr.Top > fWork.Bottom - 300)
                         MoveWindow(fastHwnd, fwr.Left, fWork.Top + 60, Mathf.Max(1, fwr.Right - fwr.Left), Mathf.Max(1, fwr.Bottom - fwr.Top), true);
                 }
 
@@ -5119,18 +5143,17 @@ namespace DandadanMatePlugin
                             }
                         }
 
-                        // Check if feet/seat are below the taskbar floor
+                        // Check if feet/seat are significantly below the taskbar floor (generous 40px deadzone avoids jitter with MateEngineX)
                         float maxWinY = ComputeMaxAllowedWinY(gWinH, gWork.Bottom);
-                        if (!float.IsNaN(maxWinY) && desiredY > maxWinY + 8f)
+                        if (!float.IsNaN(maxWinY) && desiredY > maxWinY + 40f)
                             desiredY = Mathf.RoundToInt(maxWinY);
 
-                        // Never let MateEngineX push the transparent overlay window itself down onto/below the taskbar
-                        // (e.g. when toggling Snap Standing to Taskbar Top), which pushes the IMGUI menu off-screen!
-                        int maxOverlayTop = gWork.Top + 120;
+                        // Emergency guard only if overlay window top drops near/onto the taskbar (never tug-of-war normal sit Y)
+                        int maxOverlayTop = gWork.Bottom - 300;
                         if (desiredY > maxOverlayTop)
-                            desiredY = maxOverlayTop;
+                            desiredY = gWork.Top + 60;
 
-                        if (Mathf.Abs(desiredY - gwr.Top) > 4)
+                        if (Mathf.Abs(desiredY - gwr.Top) > 12)
                             MoveWindow(gHwnd, gwr.Left, desiredY, gWinW, gWinH, true);
                     }
                 }
