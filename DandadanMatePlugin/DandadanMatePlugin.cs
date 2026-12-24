@@ -331,6 +331,7 @@ namespace DandadanMatePlugin
         private bool cfgSnapToTaskbarTop = false;
         private float cfgStandYOffset = 0f;
         private float cfgFootPitch = 0f;
+        private bool cfgAutoFootFloorIK = true;
         private Dictionary<string, float> cfgModelStandArmSpread = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private bool prevSnapApplied = false;
         private float snapAppliedDeltaY = 0f;
@@ -594,6 +595,7 @@ namespace DandadanMatePlugin
                         case "WinSitBias": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgWinSitBias); break;
                         case "FallOnWindowMax": bool.TryParse(v, out cfgFallOnWindowMax); break;
                         case "FootPitch": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgFootPitch); break;
+                        case "AutoFootFloorIK": bool.TryParse(v, out cfgAutoFootFloorIK); break;
                         case "EnableRimLight": bool.TryParse(v, out cfgEnableRimLight); break;
                         case "RimIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimIntensity); break;
                         case "RimReach": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimReach); break;
@@ -848,6 +850,7 @@ namespace DandadanMatePlugin
                     $"WinSitBias={cfgWinSitBias.ToString(CultureInfo.InvariantCulture)}",
                     $"FallOnWindowMax={cfgFallOnWindowMax}",
                     $"FootPitch={cfgFootPitch.ToString(CultureInfo.InvariantCulture)}",
+                    $"AutoFootFloorIK={cfgAutoFootFloorIK}",
                     $"EnableRimLight={cfgEnableRimLight}",
                     $"RimIntensity={cfgRimIntensity.ToString(CultureInfo.InvariantCulture)}",
                     $"RimReach={cfgRimReach.ToString(CultureInfo.InvariantCulture)}",
@@ -4250,6 +4253,104 @@ namespace DandadanMatePlugin
         private float smoothCoatPitchL = 0f;
         private float smoothCoatPitchR = 0f;
 
+        private void ApplyAutoFootFloorIK(GameObject currAvatar, Animator anim)
+        {
+            if (currAvatar == null || anim == null || !anim.isHuman) return;
+            float floorY = currAvatar.transform.position.y;
+            float sc = Mathf.Max(0.2f, currAvatar.transform.lossyScale.y);
+            Vector3 avForward = currAvatar.transform.forward;
+
+            SolveSingleFootFloorIK(
+                anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg),
+                anim.GetBoneTransform(HumanBodyBones.LeftLowerLeg),
+                anim.GetBoneTransform(HumanBodyBones.LeftFoot),
+                anim.GetBoneTransform(HumanBodyBones.LeftToes),
+                floorY, sc, avForward);
+
+            SolveSingleFootFloorIK(
+                anim.GetBoneTransform(HumanBodyBones.RightUpperLeg),
+                anim.GetBoneTransform(HumanBodyBones.RightLowerLeg),
+                anim.GetBoneTransform(HumanBodyBones.RightFoot),
+                anim.GetBoneTransform(HumanBodyBones.RightToes),
+                floorY, sc, avForward);
+        }
+
+        private void SolveSingleFootFloorIK(Transform upperLeg, Transform lowerLeg, Transform foot, Transform toes, float floorY, float sc, Vector3 avForward)
+        {
+            if (foot == null) return;
+            float restAnkleH = (toes != null ? Mathf.Abs(toes.localPosition.y) : 0.085f) * sc;
+            float targetAnkleY = floorY + restAnkleH + 0.015f * sc;
+            float heightAbove = foot.position.y - targetAnkleY;
+
+            // Smooth ground weight: 1.0 when planted on/near floor, fades cleanly to 0 when lifting foot to step/kick/jump
+            float w = 1f - Mathf.InverseLerp(0.05f * sc, 0.17f * sc, heightAbove);
+            if (w <= 0.001f) return;
+
+            // Save animated foot world rotation before 2-bone leg IK moves the shin
+            Quaternion origFootRot = foot.rotation;
+
+            // 1. 2-Bone Analytical Leg IK: prevent floor sinking and gently plant near-floor ankles onto targetAnkleY
+            if (upperLeg != null && lowerLeg != null && heightAbove < 0.045f * sc)
+            {
+                float ikW = (heightAbove < 0f) ? 1f : (1f - Mathf.InverseLerp(0.0f, 0.045f * sc, heightAbove));
+                Vector3 hipPos = upperLeg.position;
+                Vector3 kneePos = lowerLeg.position;
+                Vector3 anklePos = foot.position;
+                Vector3 targetPos = new Vector3(anklePos.x, Mathf.Lerp(anklePos.y, targetAnkleY, ikW), anklePos.z);
+
+                if (Mathf.Abs(targetPos.y - anklePos.y) > 0.0015f * sc)
+                {
+                    float len1 = Vector3.Distance(hipPos, kneePos);
+                    float len2 = Vector3.Distance(kneePos, anklePos);
+                    if (len1 > 0.01f && len2 > 0.01f)
+                    {
+                        Vector3 toTarget = targetPos - hipPos;
+                        float maxReach = (len1 + len2) * 0.996f;
+                        float minReach = Mathf.Abs(len1 - len2) + 0.005f * sc;
+                        float dist = Mathf.Clamp(toTarget.magnitude, minReach, maxReach);
+                        Vector3 dir = toTarget.normalized;
+
+                        // Determine anatomical knee-bend plane (prefer current knee bend, fall back to avatar forward)
+                        Vector3 curShinPlane = Vector3.Cross(anklePos - hipPos, kneePos - hipPos);
+                        Vector3 bendAxis;
+                        if (curShinPlane.sqrMagnitude > 1e-6f)
+                            bendAxis = curShinPlane.normalized;
+                        else
+                        {
+                            Vector3 fallback = Vector3.Cross(dir, avForward);
+                            bendAxis = (fallback.sqrMagnitude > 1e-6f) ? fallback.normalized : Vector3.right;
+                        }
+                        // Ensure knee bends forward (positive dot with avForward)
+                        Vector3 kneeDirCheck = Vector3.Cross(bendAxis, dir);
+                        if (Vector3.Dot(kneeDirCheck, avForward) < 0f)
+                            bendAxis = -bendAxis;
+
+                        float cosHip = Mathf.Clamp((len1 * len1 + dist * dist - len2 * len2) / (2f * len1 * dist), -1f, 1f);
+                        float hipAngleDeg = Mathf.Acos(cosHip) * 57.2957795f;
+                        Vector3 desiredUpperDir = Quaternion.AngleAxis(hipAngleDeg, bendAxis) * dir;
+                        Vector3 curUpperDir = (kneePos - hipPos).normalized;
+                        if (curUpperDir.sqrMagnitude > 1e-6f)
+                            upperLeg.rotation = Quaternion.FromToRotation(curUpperDir, desiredUpperDir) * upperLeg.rotation;
+
+                        // Aim lower leg from updated knee to targetPos
+                        Vector3 newKneePos = lowerLeg.position;
+                        Vector3 curLowerDir = (foot.position - newKneePos).normalized;
+                        Vector3 desiredLowerDir = (targetPos - newKneePos).normalized;
+                        if (curLowerDir.sqrMagnitude > 1e-6f && desiredLowerDir.sqrMagnitude > 1e-6f)
+                            lowerLeg.rotation = Quaternion.FromToRotation(curLowerDir, desiredLowerDir) * lowerLeg.rotation;
+                    }
+                }
+            }
+
+            // 2. Flatten shoe sole parallel to horizontal floor (preserves natural foot yaw, removes tiptoe pitch & ankle roll)
+            Quaternion flatFootRot = Quaternion.FromToRotation(origFootRot * Vector3.up, Vector3.up) * origFootRot;
+            foot.rotation = Quaternion.Slerp(origFootRot, flatFootRot, w);
+
+            // 3. Relax toes flat onto the floor
+            if (toes != null)
+                toes.localRotation = Quaternion.Slerp(toes.localRotation, Quaternion.identity, w);
+        }
+
         private void UpdateCoatLapDrape(GameObject currAvatar, Animator anim)
         {
             if (currAvatar == null || anim == null || !anim.isHuman) return;
@@ -4895,8 +4996,17 @@ namespace DandadanMatePlugin
                 if (!string.IsNullOrEmpty(lockedRFootPoseKey)) lockedRFootPoseKey = "";
             }
 
-            // Foot pitch adjustment (flatten toes/heels while standing)
-            if (Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag)
+            // Auto Foot Floor IK (plants grounded feet flat on the floor with 2-bone knee IK + sole leveling)
+            if (cfgAutoFootFloorIK && anim != null && anim.isHuman && !sittingOrDrag)
+            {
+                try
+                {
+                    ApplyAutoFootFloorIK(currAvatar, anim);
+                }
+                catch { }
+            }
+            // Manual Foot pitch adjustment (used when Auto Foot Floor IK is OFF)
+            else if (Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag)
             {
                 try
                 {
@@ -5848,6 +5958,8 @@ namespace DandadanMatePlugin
                     if (DrawSlider("Stand Y-Off", ref cfgStandYOffset, -0.5f, 0.5f, 0f))
                         SaveConfig();
                 }
+                bool newFootIK = GUILayout.Toggle(cfgAutoFootFloorIK, " Auto Foot Floor IK (flat soles when grounded)");
+                if (newFootIK != cfgAutoFootFloorIK) { cfgAutoFootFloorIK = newFootIK; SaveConfig(); }
                 if (DrawSlider("Foot Pitch", ref cfgFootPitch, -30f, 30f, 0f))
                     SaveConfig();
                 GUILayout.EndVertical();
