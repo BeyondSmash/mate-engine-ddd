@@ -95,6 +95,13 @@ namespace DandadanMatePlugin
         [DllImport("user32.dll")]
         private static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
         [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")]
         private static extern bool IsZoomed(IntPtr hWnd);
@@ -3478,6 +3485,10 @@ namespace DandadanMatePlugin
             // Hard floor guardrail: NEVER reveal the avatar with her hips/feet below the taskbar!
             ClampWindowAboveTaskbarFloor("preReveal", true);
             startupRevealed = true;
+            // Bring overlay cleanly back to TOPMOST now that transparent mode, pose, scale & position are 100% ready
+            IntPtr revealHwnd = GetUnityHwnd();
+            if (revealHwnd != IntPtr.Zero)
+                SetWindowPos(revealHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
             var avReveal = GetCurrentAvatarObject();
             if (avReveal != null && !avatarHidden && !hiddenByFullscreen)
                 SetRenderersEnabled(avReveal, true);
@@ -3978,6 +3989,15 @@ namespace DandadanMatePlugin
                 tandemInstance.Root.transform.position = currAvatar.transform.position + currAvatar.transform.right * tandemOffsetX;
                 tandemInstance.Root.transform.rotation = currAvatar.transform.rotation;
                 tandemInstance.Root.transform.localScale = currAvatar.transform.localScale;
+            }
+
+            // Keep the MateEngineX boot/loading window in the background (HWND_BOTTOM) until startup reveal finishes
+            // so the opaque Unity startup window never flashes over your screen!
+            if (!startupRevealed)
+            {
+                IntPtr bootHwnd = GetUnityHwnd();
+                if (bootHwnd != IntPtr.Zero)
+                    SetWindowPos(bootHwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
             }
 
             // Speech bubble timer + live voice facial expressions/lip-sync
@@ -5447,12 +5467,13 @@ namespace DandadanMatePlugin
             var cam = Camera.main;
             if (currAvatar == null || cam == null) return;
 
-            Vector3 anchorWorld = currAvatar.transform.position + Vector3.up * 1.45f;
+            float avSc = Mathf.Max(0.15f, currAvatar.transform.lossyScale.y);
+            Vector3 anchorWorld = currAvatar.transform.position + Vector3.up * (1.45f * avSc);
             var anim = GetCurrentAvatarAnimator();
             if (anim != null)
             {
                 var head = anim.GetBoneTransform(HumanBodyBones.Head);
-                if (head != null) anchorWorld = head.position + Vector3.up * 0.22f;
+                if (head != null) anchorWorld = head.position + Vector3.up * (0.24f * avSc);
             }
 
             Vector3 sp = cam.WorldToScreenPoint(anchorWorld);
@@ -5811,7 +5832,19 @@ namespace DandadanMatePlugin
                 if (startupRevealed && !avatarHidden && !hiddenByFullscreen && !overMenu)
                     overAvatar = IsPointOverAvatarTight(currAvatar, cam, gx, gy);
             }
+            bool justHoveredAvatar = overAvatar && !isHoveringAvatarNow;
             isHoveringAvatarNow = overAvatar;
+            if (justHoveredAvatar && cachedScaleCtrl != null)
+            {
+                // Prevent a stale targetSize / avatarSizeSlider value from jumping scale the instant cursor hovers the avatar
+                if (GetField(cachedScaleCtrl, "modelRoot") is Transform mr && mr != null && mr.localScale.x > 0.04f)
+                {
+                    float curS = mr.localScale.x;
+                    SetField(cachedScaleCtrl, "targetSize", curS);
+                    var sl = GetField(cachedScaleCtrl, "avatarSizeSlider") as UnityEngine.UI.Slider;
+                    if (sl != null) sl.SetValueWithoutNotify(curS);
+                }
+            }
 
             // Middle-mouse button click on avatar toggles Click Passthrough ON/OFF (works even while passthrough is ON!)
             bool mDown = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
