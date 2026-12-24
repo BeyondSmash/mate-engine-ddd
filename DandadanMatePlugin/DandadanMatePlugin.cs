@@ -3603,7 +3603,7 @@ namespace DandadanMatePlugin
                     if (!mainCompassRunner.Active && !mainGraphActive)
                         ApplyLockedAnimation();
                 }
-                else if (!string.IsNullOrEmpty(cfgLastAnimName) && cfgLastAnimHold && !mainCompassRunner.Active && !mainGraphActive)
+                else if (cfgAutoAnimMode == 0 && !string.IsNullOrEmpty(cfgLastAnimName) && cfgLastAnimHold && !mainCompassRunner.Active && !mainGraphActive)
                 {
                     if (cfgLastAnimIsCompass)
                     {
@@ -4320,59 +4320,90 @@ namespace DandadanMatePlugin
             if (currAvatar == null || anim == null || !anim.isHuman) return;
             float floorY = currAvatar.transform.position.y;
             float sc = Mathf.Max(0.2f, currAvatar.transform.lossyScale.y);
-            Vector3 avForward = currAvatar.transform.forward;
+            Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            // Use hips forward (projected flat) so turning sideways/spinning in #COMPASS anims never twists her ankles!
+            Vector3 refFwd = (hips != null) ? hips.forward : currAvatar.transform.forward;
+            refFwd.y = 0f;
+            if (refFwd.sqrMagnitude < 1e-5f) refFwd = currAvatar.transform.forward;
+            refFwd.y = 0f;
+            if (refFwd.sqrMagnitude > 1e-5f) refFwd.Normalize();
 
-            SolveSingleFootFloorIK(
-                anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg),
-                anim.GetBoneTransform(HumanBodyBones.LeftLowerLeg),
-                anim.GetBoneTransform(HumanBodyBones.LeftFoot),
-                anim.GetBoneTransform(HumanBodyBones.LeftToes),
-                floorY, sc, avForward, true);
+            Transform lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+            Transform lt = anim.GetBoneTransform(HumanBodyBones.LeftToes);
+            Transform rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+            Transform rt = anim.GetBoneTransform(HumanBodyBones.RightToes);
 
-            SolveSingleFootFloorIK(
-                anim.GetBoneTransform(HumanBodyBones.RightUpperLeg),
-                anim.GetBoneTransform(HumanBodyBones.RightLowerLeg),
-                anim.GetBoneTransform(HumanBodyBones.RightFoot),
-                anim.GetBoneTransform(HumanBodyBones.RightToes),
-                floorY, sc, avForward, false);
+            SolveSingleFootFloorIK(lf, lt, rf, floorY, sc, refFwd);
+            SolveSingleFootFloorIK(rf, rt, lf, floorY, sc, refFwd);
+
+            // Rigid floor plane: if either shoe sole dips below floorY, lift Hips cleanly so feet rest solidly on the floor (zero knee twitch!)
+            if (hips != null)
+            {
+                float solePad = 0.018f * sc;
+                float lowestY = float.MaxValue;
+                if (lt != null) lowestY = Mathf.Min(lowestY, lt.position.y - solePad);
+                if (rt != null) lowestY = Mathf.Min(lowestY, rt.position.y - solePad);
+                if (lf != null)
+                {
+                    float lAnkleH = (lt != null ? Mathf.Abs(lt.localPosition.y) : 0.085f) * sc;
+                    lowestY = Mathf.Min(lowestY, lf.position.y - lAnkleH - solePad);
+                }
+                if (rf != null)
+                {
+                    float rAnkleH = (rt != null ? Mathf.Abs(rt.localPosition.y) : 0.085f) * sc;
+                    lowestY = Mathf.Min(lowestY, rf.position.y - rAnkleH - solePad);
+                }
+                if (lowestY < floorY)
+                {
+                    Vector3 hp = hips.position;
+                    hp.y += (floorY - lowestY);
+                    hips.position = hp;
+                }
+            }
         }
 
-        private void SolveSingleFootFloorIK(Transform upperLeg, Transform lowerLeg, Transform foot, Transform toes, float floorY, float sc, Vector3 avForward, bool isLeft)
+        private void SolveSingleFootFloorIK(Transform foot, Transform toes, Transform otherFoot, float floorY, float sc, Vector3 refFwd)
         {
             if (foot == null) return;
             float restAnkleH = (toes != null ? Mathf.Abs(toes.localPosition.y) : 0.085f) * sc;
-            float targetAnkleY = floorY + restAnkleH + 0.015f * sc;
+            float targetAnkleY = floorY + restAnkleH + 0.018f * sc;
             float heightAbove = foot.position.y - targetAnkleY;
 
             // Smooth ground weight: 1.0 when planted on/near floor, fades cleanly to 0 when lifting foot to step/kick/jump
             float w = 1f - Mathf.InverseLerp(0.05f * sc, 0.17f * sc, heightAbove);
-            if (w <= 0.001f) return;
 
-            // 1. Pure ankle + toe floor-leveling (no unstable straight-leg knee-plane flipping / twitching!):
-            // Flattens shoe sole parallel to horizontal floor while preserving natural foot yaw.
-            Quaternion origFootRot = foot.rotation;
-            Quaternion flatFootRot = Quaternion.FromToRotation(origFootRot * Vector3.up, Vector3.up) * origFootRot;
-            foot.rotation = Quaternion.Slerp(origFootRot, flatFootRot, w);
+            // 1. Pure ankle + toe floor-leveling (twitch-free): flattens shoe sole parallel to horizontal floor
+            if (w > 0.001f)
+            {
+                Quaternion origFootRot = foot.rotation;
+                Quaternion flatFootRot = Quaternion.FromToRotation(origFootRot * Vector3.up, Vector3.up) * origFootRot;
+                foot.rotation = Quaternion.Slerp(origFootRot, flatFootRot, w);
+                if (toes != null)
+                    toes.localRotation = Quaternion.Slerp(toes.localRotation, Quaternion.identity, w);
+            }
 
-            // 2. Prevent pigeon-toed / foot-into-foot inward yaw clipping (common in #COMPASS animations)
-            if (toes != null)
+            // 2. Geometry-exact anti-pigeon-toe / foot-into-foot yaw clamp (works at any body facing angle):
+            // Uses actual vector toward the other foot so toes NEVER point inward into the other shoe!
+            if (toes != null && otherFoot != null)
             {
                 Vector3 toeDir = toes.position - foot.position;
                 toeDir.y = 0f;
-                Vector3 fwdFlat = avForward;
-                fwdFlat.y = 0f;
-                if (toeDir.sqrMagnitude > 1e-5f && fwdFlat.sqrMagnitude > 1e-5f)
+                Vector3 toOther = otherFoot.position - foot.position;
+                toOther.y = 0f;
+                if (toeDir.sqrMagnitude > 1e-5f && toOther.sqrMagnitude > 1e-5f && refFwd.sqrMagnitude > 1e-5f)
                 {
-                    Vector3 a = fwdFlat.normalized;
-                    Vector3 b = toeDir.normalized;
-                    float yawDeg = Mathf.Atan2(Vector3.Dot(Vector3.Cross(a, b), Vector3.up), Vector3.Dot(a, b)) * 57.2957795f;
-                    // Left foot inward = positive yaw (toward right); Right foot inward = negative yaw (toward left)
-                    float clampedYaw = isLeft ? Mathf.Clamp(yawDeg, -45f, 8f) : Mathf.Clamp(yawDeg, -8f, 45f);
-                    float yawFix = (clampedYaw - yawDeg) * w;
-                    if (Mathf.Abs(yawFix) > 0.25f)
-                        foot.rotation = Quaternion.AngleAxis(yawFix, Vector3.up) * foot.rotation;
+                    Vector3 td = toeDir.normalized;
+                    Vector3 inDir = toOther.normalized;
+                    // Positive dot means this foot's toes are angled inward toward the other foot
+                    if (Vector3.Dot(td, inDir) > 0.05f)
+                    {
+                        // Project out the inward component so the foot points cleanly forward (or outward)
+                        Vector3 safeDir = refFwd;
+                        if (Vector3.Dot(safeDir, td) < 0f) safeDir = -safeDir;
+                        float fixDeg = Mathf.Atan2(Vector3.Dot(Vector3.Cross(td, safeDir), Vector3.up), Vector3.Dot(td, safeDir)) * 57.2957795f;
+                        foot.rotation = Quaternion.AngleAxis(fixDeg, Vector3.up) * foot.rotation;
+                    }
                 }
-                toes.localRotation = Quaternion.Slerp(toes.localRotation, Quaternion.identity, w);
             }
         }
 
@@ -6457,7 +6488,7 @@ namespace DandadanMatePlugin
                                 bool isExcl = activeExcl.Contains(clip.Name);
                                 string btnTxt = (isExcl ? "[X] " : (isCur ? "* " : "")) + clip.Name;
                                 if (GUILayout.Button(btnTxt, GUILayout.Width(190)))
-                                    PlayCompassPose(clip, wavPat, manualAnimHold);
+                                    PlayCompassPose(clip, wavPat, manualAnimHold && cfgAutoAnimMode != 1);
                                 if (GUILayout.Button(isExcl ? "+" : "X", GUILayout.Width(24)))
                                 {
                                     if (isExcl) activeExcl.Remove(clip.Name);
@@ -6474,7 +6505,7 @@ namespace DandadanMatePlugin
                     GUILayout.BeginHorizontal();
                     GUILayout.Label("Auto Mode:", GUILayout.Width(72));
                     if (GUILayout.Button(cfgAutoAnimMode == 0 ? "[Off]" : "Off")) { cfgAutoAnimMode = 0; SaveConfig(); }
-                    if (GUILayout.Button(cfgAutoAnimMode == 1 ? "[Pool]" : "Pool")) { cfgAutoAnimMode = 1; poolIdleTimer = 0f; StopMainCustomAnim(); SaveConfig(); }
+                    if (GUILayout.Button(cfgAutoAnimMode == 1 ? "[Pool]" : "Pool")) { cfgAutoAnimMode = 1; manualAnimHold = false; cfgLastAnimHold = false; poolIdleTimer = 0f; StopMainCustomAnim(); SaveConfig(); }
                     if (GUILayout.Button(cfgAutoAnimMode == 2 ? "[Single]" : "Single")) { cfgAutoAnimMode = 2; ApplyLockedAnimation(); SaveConfig(); }
                     if (GUILayout.Button("Lock This", GUILayout.Width(72))) LockCurrentAnimation();
                     GUILayout.EndHorizontal();
