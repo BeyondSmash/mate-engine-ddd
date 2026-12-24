@@ -4247,7 +4247,9 @@ namespace DandadanMatePlugin
                     if (GetWindowRect(hwnd, out RECT winRect))
                     {
                         int winH = Mathf.Max(1, winRect.Bottom - winRect.Top);
-                        int overlap = winRect.Bottom - mi.rcWork.Bottom;
+                        // Clamp overlap so a sunken/overshot window never feeds 1200px back into Snap Standing!
+                        int maxReasonableTb = Mathf.Max(tbHeight + 40, 140);
+                        int overlap = Mathf.Clamp(winRect.Bottom - mi.rcWork.Bottom, 0, maxReasonableTb);
                         if (overlap > 0)
                         {
                             float dpiScale = (float)Screen.height / winH;
@@ -5082,6 +5084,14 @@ namespace DandadanMatePlugin
             if (whGuard != null && GetField(whGuard, "wasDragging") is bool gwd && gwd) guardDragging = true;
             if (startupRevealed && !fallAnimRunning && !avatarHidden && !hiddenByFullscreen && !guardDragging)
             {
+                // Immediate check every frame if the overlay window itself got shoved onto the taskbar (e.g. wr.Top > work.Top + 120)
+                IntPtr fastHwnd = GetUnityHwnd();
+                if (fastHwnd != IntPtr.Zero && GetWindowRect(fastHwnd, out RECT fwr) && GetCurrentMonitorInfoEx(out RECT fMon, out RECT fWork, out int _))
+                {
+                    if (fwr.Top > fWork.Top + 120)
+                        MoveWindow(fastHwnd, fwr.Left, fWork.Top + 60, Mathf.Max(1, fwr.Right - fwr.Left), Mathf.Max(1, fwr.Bottom - fwr.Top), true);
+                }
+
                 liveFloorGuardTimer += Time.deltaTime;
                 if (liveFloorGuardTimer >= 0.25f)
                 {
