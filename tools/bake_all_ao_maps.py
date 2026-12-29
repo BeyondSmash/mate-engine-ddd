@@ -50,6 +50,43 @@ for name in MODELS:
         continue
     mesh_obj = mesh_objs[0]
 
+    # Remove non-body / overlapping submeshes (Dissolve aura/scarf, Translucent lenses,
+    # Face_Eyes/Mouth strips, and alternate stacked Mask_half / Glasses_MaskOff geometry)
+    # in memory so they don't overwrite body UVs or cast phantom shadows onto bare skin.
+    import bmesh
+    skip_mat_indices = set()
+    for mi, mat in enumerate(mesh_obj.data.materials):
+        if mat is None:
+            continue
+        ml = mat.name.lower()
+        if any(k in ml for k in ("dissolve", "translucent", "face_eyes", "face_mouth")):
+            skip_mat_indices.add(mi)
+    skip_vg_indices = set()
+    for vg in mesh_obj.vertex_groups:
+        vl = vg.name.lower()
+        if vl.startswith("mask_half") or vl == "glasses_maskoff":
+            skip_vg_indices.add(vg.index)
+
+    if skip_mat_indices or skip_vg_indices:
+        bm = bmesh.new()
+        bm.from_mesh(mesh_obj.data)
+        dlayer = bm.verts.layers.deform.active
+        del_faces = []
+        for f in bm.faces:
+            if f.material_index in skip_mat_indices:
+                del_faces.append(f)
+                continue
+            if dlayer is not None and skip_vg_indices:
+                # Delete face if all its verts are heavily weighted to an alternate hidden mask/glasses bone
+                if all(any(g in skip_vg_indices and w > 0.5 for g, w in v[dlayer].items()) for v in f.verts):
+                    del_faces.append(f)
+        if del_faces:
+            bmesh.ops.delete(bm, geom=del_faces, context='FACES')
+            bm.to_mesh(mesh_obj.data)
+            mesh_obj.data.update()
+            print(f"  Stripped {len(del_faces)} non-body/overlap faces before AO bake ({name})")
+        bm.free()
+
     # Detect base texture resolution
     w, h = 1024, 1024
     for mat in mesh_obj.data.materials:

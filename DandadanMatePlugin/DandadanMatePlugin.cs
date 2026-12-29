@@ -498,7 +498,7 @@ namespace DandadanMatePlugin
         private bool avatarFrozen = false;
         private float blinkHoldTimer = 0f;
         private bool blinkSuppressUntilReset = false;
-        private float cfgBlinkMaxHold = 0.095f; // ~95ms crisp anime blink hold, counted from when the eyes visibly close
+        private float cfgBlinkMaxHold = 0.045f; // ~45ms crisp anime blink hold, counted from when the eyes visibly close
         private float occluderScanTimer = 0f;
         private readonly List<Renderer> cachedOccluderRenderers = new List<Renderer>();
         private GameObject taskbarDepthQuad = null;
@@ -587,10 +587,23 @@ namespace DandadanMatePlugin
         private int ghostCloneAvatarId = 0;
         private Material ghostDepthOnlyMat;
         private Material ghostWhiteOutlineMat;
-        private Material blackOutlineMat;
         private readonly List<GameObject> blackOutlineClones = new List<GameObject>();
         private readonly List<Mesh> blackOutlineMeshes = new List<Mesh>();
-        private int blackOutlineKey = 0;
+        private MenuActions _cachedMenuActions = null;
+        private bool _catIsDragging = false;
+        private bool _wasCatDragging = false;
+        private int _catGrabVariant = 1; // Cycles 0 = Eye 3 (> <) Blender scruff-grab loop, 1 = Eye 7 furious fight
+        private const float DefaultCatGrabX = 7.088f, DefaultCatGrabY = -25.512f, DefaultCatGrabZ = 11.339f;
+        private const float DefaultCatGrab1X = 19.843f, DefaultCatGrab1Y = -17.008f, DefaultCatGrab1Z = 7.087f;
+        private float cfgCatGrabRotX = DefaultCatGrabX, cfgCatGrabRotY = DefaultCatGrabY, cfgCatGrabRotZ = DefaultCatGrabZ;
+        private float cfgCatGrab1RotX = DefaultCatGrab1X, cfgCatGrab1RotY = DefaultCatGrab1Y, cfgCatGrab1RotZ = DefaultCatGrab1Z;
+        private static readonly Vector3 CatBindHips = new Vector3(0f, .092796f, -.067563f);
+        private bool _catPreviewGrab = false;
+        private bool _wasCatSitting = false;
+        private int _catSitVariant = 2; // Cycles 0 = Crossed-legs lean-back, 1 = Laying down, 2 = 3/4 upright sit
+        private GameObject _catCoinRestAv = null;
+        private Vector3 _catCoinRestPos = Vector3.zero;
+        private bool _catCoinRestPosValid = false;
         private float cfgCoatLapLift = 1.068f;
         private float cfgMinAvatarScale = 0.272f;
         private float cfgMaxAvatarScale = 1.618f;
@@ -845,6 +858,7 @@ namespace DandadanMatePlugin
         private void Awake()
         {
             Instance = this;
+            Camera.onPreCull += ApplyCatFaceBeforeRender;
             cfgPath = Path.Combine(Application.persistentDataPath, "DandadanMatePlugin.ini");
             LoadConfig();
 
@@ -1011,6 +1025,14 @@ namespace DandadanMatePlugin
                         case "AutoFootFloorIK": bool.TryParse(v, out cfgAutoFootFloorIK); break;
                         case "ShowIKDebugLines": bool.TryParse(v, out cfgShowIKDebugLines); break;
                         case "ShowStandPulse": bool.TryParse(v, out cfgShowStandPulse); break;
+                        case "TurboMaskMode": if (int.TryParse(v, out int tm)) cfgTurboMaskMode = Mathf.Clamp(tm, 0, 2); break;
+                        case "TurboGrannyBackpack": bool.TryParse(v, out cfgTurboGrannyBackpack); break;
+                        case "CatGrabRotX": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCatGrabRotX); break;
+                        case "CatGrabRotY": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCatGrabRotY); break;
+                        case "CatGrabRotZ": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCatGrabRotZ); break;
+                        case "CatGrab1RotX": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCatGrab1RotX); break;
+                        case "CatGrab1RotY": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCatGrab1RotY); break;
+                        case "CatGrab1RotZ": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCatGrab1RotZ); break;
                         case "EnableRimLight": bool.TryParse(v, out cfgEnableRimLight); break;
                         case "RimIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimIntensity); break;
                         case "RimReach": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimReach); break;
@@ -1283,6 +1305,14 @@ namespace DandadanMatePlugin
                     $"AutoFootFloorIK={cfgAutoFootFloorIK}",
                     $"ShowIKDebugLines={cfgShowIKDebugLines}",
                     $"ShowStandPulse={cfgShowStandPulse}",
+                    $"TurboMaskMode={cfgTurboMaskMode}",
+                    $"TurboGrannyBackpack={cfgTurboGrannyBackpack}",
+                    $"CatGrabRotX={cfgCatGrabRotX.ToString(CultureInfo.InvariantCulture)}",
+                    $"CatGrabRotY={cfgCatGrabRotY.ToString(CultureInfo.InvariantCulture)}",
+                    $"CatGrabRotZ={cfgCatGrabRotZ.ToString(CultureInfo.InvariantCulture)}",
+                    $"CatGrab1RotX={cfgCatGrab1RotX.ToString(CultureInfo.InvariantCulture)}",
+                    $"CatGrab1RotY={cfgCatGrab1RotY.ToString(CultureInfo.InvariantCulture)}",
+                    $"CatGrab1RotZ={cfgCatGrab1RotZ.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableRimLight={cfgEnableRimLight}",
                     $"RimIntensity={cfgRimIntensity.ToString(CultureInfo.InvariantCulture)}",
                     $"RimReach={cfgRimReach.ToString(CultureInfo.InvariantCulture)}",
@@ -1928,6 +1958,22 @@ namespace DandadanMatePlugin
         private string movementKind;
         private AvatarAnimatorController movementCtrl;
         private Animator movementAnim;
+        private readonly List<(int hash, AnimatorControllerParameterType type)> sitIndexParams = new List<(int, AnimatorControllerParameterType)>();
+
+        // The animator clip is "sit 1", while the plugin stores "sit1".
+        private static bool IsPlainSit(string name) =>
+            string.Equals(name, "sit1", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "sit 1", StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsFeminineSitClip(string clipName)
+        {
+            if (string.IsNullOrEmpty(clipName)) return false;
+            return clipName.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase)
+                || clipName.Equals("PET_SIT_02", StringComparison.OrdinalIgnoreCase)
+                || clipName.Equals("PET_SIT_03", StringComparison.OrdinalIgnoreCase)
+                || clipName.Equals("PET_SIT_04", StringComparison.OrdinalIgnoreCase)
+                || clipName.Equals("PET_SIT_05", StringComparison.OrdinalIgnoreCase);
+        }
 
         // Our characters always move as themselves: Momo female, everyone else male, whatever Mate's own
         // toggle says. Other people's models keep Mate's setting.
@@ -1936,10 +1982,42 @@ namespace DandadanMatePlugin
             if (av != movementAvatar)
             {
                 bool wasOurs = movementKind != null;
+                activeSitClipKey = "";
+                lockedLFootPoseKey = lockedRFootPoseKey = "";
+                crossedIdleTime = crossedIdleWeight = 0f;
                 movementAvatar = av;
                 movementKind = ModelKind(av);
+                catEyeMaterial = catMouthMaterial = null;
+                catBlinkOverlay = null;
+                catEyeOffset = catMouthOffset = Vector2.zero;
+                if (movementKind == "cat")
+                    catBlinkOverlay = av.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                        .FirstOrDefault(r => r.name.IndexOf("BlinkOverlay", StringComparison.OrdinalIgnoreCase) >= 0);
                 movementCtrl = av.GetComponentInChildren<AvatarAnimatorController>(true) ?? FindFirstObjectByType<AvatarAnimatorController>();
                 movementAnim = GetCurrentAvatarAnimator();
+                hasWalkLeft = hasWalkRight = false;
+                walkReleaseTime = _turboHunchBlend = _maleSitHandsBlend = 0f;
+                _wasInMaleSit1 = false;
+                sitIndexParams.Clear();
+                if (movementAnim != null)
+                {
+                    foreach (var p in movementAnim.parameters)
+                    {
+                        if (p.type == AnimatorControllerParameterType.Bool)
+                        {
+                            hasWalkLeft |= p.name == "WalkLeft";
+                            hasWalkRight |= p.name == "WalkRight";
+                        }
+                        if ((p.type == AnimatorControllerParameterType.Float || p.type == AnimatorControllerParameterType.Int) &&
+                            p.name.IndexOf("Sit", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            p.name.IndexOf("Index", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            sitIndexParams.Add((p.nameHash, p.type));
+                        }
+                    }
+                    if (sitIndexParams.Count == 0)
+                        sitIndexParams.Add((Animator.StringToHash("WindowSitIndex"), AnimatorControllerParameterType.Float));
+                }
                 if (movementKind == null && wasOurs && movementCtrl != null && SaveLoadHandler.Instance != null)
                     movementCtrl.enableHusbandoMode = SaveLoadHandler.Instance.data.enableHusbandoMode;
                 // Loaded from Mate's own library: forget the character we switched to earlier, or this one gets its voice, faces and animations
@@ -1947,13 +2025,886 @@ namespace DandadanMatePlugin
                 DandadanBootstrap.Log($"Movements: {movementKind ?? "other model"}");
             }
             if (movementKind != null && movementCtrl != null) movementCtrl.enableHusbandoMode = movementKind != "momo";
-            // Mate has no male sitting poses. Of its window sits only 4 (plain sit) and 5 (lying propped on an arm) suit him.
+            // Mate has no male sitting poses. Of its sits only 4 (sit1) and 5 (PET_SIT_06, propped on an arm) suit Okarun;
+            // Turbo Granny Cat uses ONLY 4 (sit1) so she never lies sideways (PET_SIT_06) and clips behind the taskbar.
             if (movementKind != null && movementKind != "momo" && movementAnim != null)
             {
-                int sitParam = Animator.StringToHash("WindowSitIndex");
-                float sit = movementAnim.GetFloat(sitParam);
-                if (sit != 4f && sit != 5f) movementAnim.SetFloat(sitParam, 4f + (int)sit % 2);
+                bool catOnlySit1 = (movementKind == "cat");
+                for (int i = 0; i < sitIndexParams.Count; i++)
+                {
+                    var sp = sitIndexParams[i];
+                    if (sp.type == AnimatorControllerParameterType.Float)
+                    {
+                        float sit = movementAnim.GetFloat(sp.hash);
+                        if (catOnlySit1) { if (sit != 4f) movementAnim.SetFloat(sp.hash, 4f); }
+                        else if (sit != 4f && sit != 5f) movementAnim.SetFloat(sp.hash, 4f + (Mathf.Abs((int)sit) % 2));
+                    }
+                    else
+                    {
+                        int sit = movementAnim.GetInteger(sp.hash);
+                        if (catOnlySit1) { if (sit != 4) movementAnim.SetInteger(sp.hash, 4); }
+                        else if (sit != 4 && sit != 5) movementAnim.SetInteger(sp.hash, 4 + (Mathf.Abs(sit) % 2));
+                    }
+                }
+                // Fallback if Mate's taskbar sit or a restored PlayableGraph enters a blocked sit clip
+                bool blockedSit = IsFeminineSitClip(activeSitClipKey) || (catOnlySit1 && string.Equals(activeSitClipKey, "PET_SIT_06", StringComparison.OrdinalIgnoreCase));
+                if (!mainCompassRunner.Active && blockedSit)
+                {
+                    RefreshMateAnimClips(movementAnim);
+                    var safeClip = cachedMateClips.FirstOrDefault(c => IsPlainSit(c.name))
+                                ?? cachedMateClips.FirstOrDefault(c => c.name.Equals("PET_SIT_06", StringComparison.OrdinalIgnoreCase));
+                    if (safeClip != null)
+                    {
+                        PlayClipOnMain(safeClip, null, true);
+                        activeSitClipKey = IsPlainSit(safeClip.name) ? "sit1" : safeClip.name;
+                    }
+                }
             }
+        }
+
+        private float _claspedHandBlend = 0f;
+        private float _turboHunchBlend = 0f;
+        private float _maleSitHandsBlend = 0f;
+        private bool _wasInMaleSit1 = false;
+        private int _maleSitVariant = -1; // 0 hands on knees, 1 lean back, 2 arms crossed, 3 hunched
+
+        // MateEngine's Husbando idle clasps both hands in front of the waist, causing Okarun's larger stylized
+        // anime hands to clip through each other. Smoothly spread his arms slightly and layer his left hand
+        // cleanly IN FRONT OF / OVER his right hand whenever they get too close.
+        private void SeparateClaspedHands(GameObject av, Animator anim)
+        {
+            if (av == null || anim == null || !anim.isHuman || mainCompassRunner.Active || avatarHidden || hiddenByFullscreen)
+            {
+                _claspedHandBlend = 0f;
+                return;
+            }
+            if (movementKind != "okarun" && movementKind != "turbo")
+            {
+                _claspedHandBlend = 0f;
+                return;
+            }
+
+            var lHand = anim.GetBoneTransform(HumanBodyBones.LeftHand);
+            var rHand = anim.GetBoneTransform(HumanBodyBones.RightHand);
+            var lUpper = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+            var lLower = anim.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+            var rUpper = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+            var rLower = anim.GetBoneTransform(HumanBodyBones.RightLowerArm);
+            if (lHand == null || rHand == null || lUpper == null || rUpper == null) return;
+
+            float scale = Mathf.Max(0.05f, av.transform.lossyScale.y);
+            float unscaledDist = Vector3.Distance(lHand.position, rHand.position) / scale;
+            // Activate smoothly when wrists come within 24cm (since Okarun's stylized hands/fingers extend ~14cm past the wrist)
+            float targetW = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((0.24f - unscaledDist) / 0.12f));
+            _claspedHandBlend = Mathf.MoveTowards(_claspedHandBlend, targetW, Time.deltaTime * 6f);
+            if (_claspedHandBlend <= 0.001f) return;
+
+            float w = _claspedHandBlend;
+            Vector3 avRight = av.transform.right;
+            Vector3 avFwd = av.transform.forward;
+
+            // Left hand is naturally in front in this idle: bring left arm cleanly forward/over, tuck right arm back/under, spread both slightly outward, and lift right hand slightly
+            lUpper.rotation = Quaternion.AngleAxis(-10.5f * w, avRight) * Quaternion.AngleAxis(-5.5f * w, avFwd) * lUpper.rotation;
+            rUpper.rotation = Quaternion.AngleAxis(6.5f * w, avRight) * Quaternion.AngleAxis(5.5f * w, avFwd) * rUpper.rotation;
+            if (lLower != null)
+                lLower.rotation = Quaternion.AngleAxis(-6.0f * w, avRight) * lLower.rotation;
+            if (rLower != null)
+                rLower.rotation = Quaternion.AngleAxis(-7.5f * w, avFwd) * rLower.rotation;
+        }
+
+        // Signature Turbo Okarun brooding hunched-over standing posture (Turbo Okarun outfits only, standing idle).
+        private bool hasWalkLeft, hasWalkRight;
+        private float walkReleaseTime;
+
+        // AvatarLocomotionController clears its bool before the outgoing clip
+        // finishes. Cover both sides of the crossfade, including manual clips.
+        private bool InWalk(Animator anim)
+        {
+            if (anim == null || !anim.isHuman || anim.layerCount == 0) return false;
+            bool Striding(string name) => name != null &&
+                (name.IndexOf("walk", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 name.IndexOf("run_", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 name.StartsWith("run", StringComparison.OrdinalIgnoreCase));
+            bool WalkClip()
+            {
+                foreach (var c in anim.GetCurrentAnimatorClipInfo(0))
+                    if (c.clip != null && Striding(c.clip.name)) return true;
+                return false;
+            }
+            bool moving = (hasWalkLeft && anim.GetBool("WalkLeft")) ||
+                          (hasWalkRight && anim.GetBool("WalkRight")) ||
+                          ((mainCompassRunner.Active || mainGraphActive) && Striding(manualAnimClipName));
+            if (!moving) moving = WalkClip();
+            if (moving) walkReleaseTime = Time.unscaledTime + 0.12f;
+            return moving || Time.unscaledTime < walkReleaseTime;
+        }
+
+        private void ApplyTurboOkarunHunch(GameObject av, Animator anim)
+        {
+            bool shouldHunch = false;
+            if (av != null && anim != null && anim.isHuman && movementKind == "turbo" &&
+                !mainCompassRunner.Active && !mainGraphActive && !fallAnimRunning &&
+                !avatarHidden && !hiddenByFullscreen && string.IsNullOrEmpty(activeSitClipKey))
+            {
+                bool dragging = false;
+                var wh = GetCachedWh();
+                if (wh != null && GetField(wh, "wasDragging") is bool wd && wd) dragging = true;
+                if (!dragging) shouldHunch = true;
+            }
+
+            _turboHunchBlend = Mathf.MoveTowards(_turboHunchBlend, shouldHunch ? 1f : 0f, Time.deltaTime * 3.2f);
+            if (_turboHunchBlend <= 0.001f || av == null || anim == null) return;
+
+            float w = Mathf.SmoothStep(0f, 1f, _turboHunchBlend);
+            Vector3 avRight = av.transform.right;
+            Vector3 avUp = av.transform.up;
+
+            // Forward slump through Spine -> Chest -> UpperChest (in Unity LH, +deg around +avRight pitches +Y forward toward +Z)
+            var spine = anim.GetBoneTransform(HumanBodyBones.Spine);
+            var chest = anim.GetBoneTransform(HumanBodyBones.Chest);
+            var uChest = anim.GetBoneTransform(HumanBodyBones.UpperChest);
+            var lSh = anim.GetBoneTransform(HumanBodyBones.LeftShoulder);
+            var rSh = anim.GetBoneTransform(HumanBodyBones.RightShoulder);
+            var neck = anim.GetBoneTransform(HumanBodyBones.Neck);
+            var head = anim.GetBoneTransform(HumanBodyBones.Head);
+
+            if (spine != null) spine.rotation = Quaternion.AngleAxis(8.0f * w, avRight) * spine.rotation;
+            if (chest != null) chest.rotation = Quaternion.AngleAxis(9.0f * w, avRight) * chest.rotation;
+            if (uChest != null) uChest.rotation = Quaternion.AngleAxis(5.0f * w, avRight) * uChest.rotation;
+
+            // Roll shoulders slightly forward for the iconic depressed/slouched silhouette
+            if (lSh != null) lSh.rotation = Quaternion.AngleAxis(8.0f * w, avUp) * Quaternion.AngleAxis(4.0f * w, avRight) * lSh.rotation;
+            if (rSh != null) rSh.rotation = Quaternion.AngleAxis(-8.0f * w, avUp) * Quaternion.AngleAxis(4.0f * w, avRight) * rSh.rotation;
+
+            // Counter-pitch neck & head back so he glares straight ahead from under his brow
+            if (neck != null) neck.rotation = Quaternion.AngleAxis(-7.0f * w, avRight) * neck.rotation;
+            if (head != null) head.rotation = Quaternion.AngleAxis(-11.0f * w, avRight) * head.rotation;
+        }
+
+        // Universal limb, sit, stand, and pick-up guard for TurboGranny_Cat across all MateEngine human animations:
+        // - Picked up (dragging): upright facing camera (never shows top of head!), head tilted slightly up so face is clear,
+        //   arms & legs dangling downward with a cute wiggle.
+        // - Sitting: clean dedicated cat-sitting pose on top of the taskbar/window edge (no twisted human sit1 limbs or split coin!).
+        // - Standing: straight short cat legs (zero bent knees!) and paws clear of belly/gold coin.
+        private static Quaternion SampleLoopQ(Quaternion[] k, float u)
+        {
+            int n = k.Length;
+            float f = (u - Mathf.Floor(u)) * n;
+            int i0 = ((int)f) % n;
+            int i1 = (i0 + 1) % n;
+            return Quaternion.Slerp(k[i0], k[i1], f - Mathf.Floor(f));
+        }
+
+        private static readonly Quaternion[] _catGrab0Spine = {
+            new Quaternion(0.59519f, -0.03250f, 0.01271f, 0.80283f), new Quaternion(0.60757f, -0.02221f, 0.00908f, 0.79390f),
+            new Quaternion(0.61980f, 0f, 0f, 0.78476f), new Quaternion(0.61211f, 0.02216f, -0.00921f, 0.79041f),
+            new Quaternion(0.59519f, 0.03250f, -0.01271f, 0.80283f), new Quaternion(0.57838f, 0.02253f, -0.00827f, 0.81541f),
+            new Quaternion(0.57074f, 0f, 0f, 0.82113f), new Quaternion(0.58304f, -0.02248f, 0.00840f, 0.81209f)
+        };
+        private static readonly Quaternion[] _catGrab0Head = {
+            new Quaternion(-0.32537f, 0.03300f, 0.01136f, 0.94494f), new Quaternion(-0.33816f, 0.01669f, 0.02453f, 0.94062f),
+            new Quaternion(-0.34999f, -0.01222f, 0.03269f, 0.93610f), new Quaternion(-0.34179f, -0.03075f, 0.01432f, 0.93916f),
+            new Quaternion(-0.32537f, -0.03300f, -0.01136f, 0.94494f), new Quaternion(-0.30887f, -0.01542f, -0.03022f, 0.95050f),
+            new Quaternion(-0.30052f, 0.01049f, -0.03328f, 0.95314f), new Quaternion(-0.31263f, 0.02825f, -0.00906f, 0.94941f)
+        };
+        private static readonly Quaternion[] _catGrab0LArm = {
+            new Quaternion(0.84319f, 0.11480f, -0.34197f, 0.39863f), new Quaternion(0.82367f, 0.13142f, -0.40623f, 0.37319f),
+            new Quaternion(0.75722f, 0.16215f, -0.53211f, 0.34233f), new Quaternion(0.68092f, 0.14740f, -0.56527f, 0.44168f),
+            new Quaternion(0.65431f, 0.16073f, -0.49266f, 0.55076f), new Quaternion(0.70241f, 0.15494f, -0.39165f, 0.57378f),
+            new Quaternion(0.75817f, 0.11856f, -0.28654f, 0.57360f), new Quaternion(0.80972f, 0.11541f, -0.30733f, 0.48640f)
+        };
+        private static readonly Quaternion[] _catGrab0LFore = {
+            new Quaternion(0.03367f, -0.13504f, -0.23957f, 0.96085f), new Quaternion(0.03925f, -0.17796f, -0.21177f, 0.96018f),
+            new Quaternion(0.03519f, -0.22218f, -0.15243f, 0.96237f), new Quaternion(0.01922f, -0.19737f, -0.09501f, 0.97553f),
+            new Quaternion(0.00971f, -0.13883f, -0.06908f, 0.98786f), new Quaternion(0.00771f, -0.07917f, -0.09662f, 0.99214f),
+            new Quaternion(0.00819f, -0.05169f, -0.15622f, 0.98633f), new Quaternion(0.02064f, -0.09360f, -0.21438f, 0.97204f)
+        };
+        private static readonly Quaternion[] _catGrab0RArm = {
+            new Quaternion(0.65431f, -0.16073f, 0.49266f, 0.55076f), new Quaternion(0.69464f, -0.06016f, 0.48244f, 0.53020f),
+            new Quaternion(0.77027f, 0.07978f, 0.40028f, 0.49000f), new Quaternion(0.83633f, 0.05254f, 0.32526f, 0.43818f),
+            new Quaternion(0.84319f, -0.11480f, 0.34197f, 0.39863f), new Quaternion(0.77019f, -0.25792f, 0.38367f, 0.43941f),
+            new Quaternion(0.68443f, -0.34704f, 0.44977f, 0.45698f), new Quaternion(0.66799f, -0.27016f, 0.50151f, 0.47884f)
+        };
+        private static readonly Quaternion[] _catGrab0RFore = {
+            new Quaternion(0.00971f, 0.13883f, 0.06908f, 0.98786f), new Quaternion(0.01766f, 0.18138f, 0.09531f, 0.97862f),
+            new Quaternion(0.03519f, 0.22218f, 0.15243f, 0.96237f), new Quaternion(0.04271f, 0.19365f, 0.21110f, 0.95714f),
+            new Quaternion(0.03367f, 0.13504f, 0.23957f, 0.96085f), new Quaternion(0.01713f, 0.07768f, 0.21469f, 0.97344f),
+            new Quaternion(0.00819f, 0.05169f, 0.15622f, 0.98633f), new Quaternion(0.00929f, 0.09539f, 0.09649f, 0.99071f)
+        };
+        private static readonly Quaternion[] _catGrab0LUpLeg = {
+            new Quaternion(-0.16258f, -0.07198f, -0.11676f, 0.97711f), new Quaternion(-0.04226f, -0.08463f, -0.10638f, 0.98982f),
+            new Quaternion(0.07870f, -0.09602f, -0.09442f, 0.98776f), new Quaternion(0.00312f, -0.08906f, -0.10207f, 0.99078f),
+            new Quaternion(-0.16258f, -0.07198f, -0.11676f, 0.97711f), new Quaternion(-0.32372f, -0.05288f, -0.12816f, 0.93594f),
+            new Quaternion(-0.39421f, -0.04367f, -0.13216f, 0.90842f), new Quaternion(-0.28049f, -0.05826f, -0.12539f, 0.94985f)
+        };
+        private static readonly Quaternion[] _catGrab0LLeg = {
+            new Quaternion(0.29233f, 0.00331f, 0.00325f, 0.95630f), new Quaternion(0.26615f, 0.00301f, 0.00296f, 0.96392f),
+            new Quaternion(0.20789f, 0.00235f, 0.00231f, 0.97815f), new Quaternion(0.14887f, 0.00169f, 0.00166f, 0.98885f),
+            new Quaternion(0.12185f, 0.00138f, 0.00136f, 0.99255f), new Quaternion(0.14887f, 0.00169f, 0.00166f, 0.98885f),
+            new Quaternion(0.20789f, 0.00235f, 0.00231f, 0.97815f), new Quaternion(0.26615f, 0.00301f, 0.00296f, 0.96392f)
+        };
+        private static readonly Quaternion[] _catGrab0RUpLeg = {
+            new Quaternion(0.13028f, 0.10047f, 0.08885f, 0.98236f), new Quaternion(0.00961f, 0.08967f, 0.10144f, 0.99075f),
+            new Quaternion(-0.11121f, 0.07754f, 0.11251f, 0.98436f), new Quaternion(-0.03578f, 0.08527f, 0.10578f, 0.99008f),
+            new Quaternion(0.13028f, 0.10047f, 0.08885f, 0.98236f), new Quaternion(0.29268f, 0.11284f, 0.06942f, 0.94699f),
+            new Quaternion(0.36404f, 0.11742f, 0.05990f, 0.92201f), new Quaternion(0.24902f, 0.10976f, 0.07493f, 0.95934f)
+        };
+        private static readonly Quaternion[] _catGrab0RLeg = {
+            new Quaternion(0.12185f, -0.00138f, -0.00136f, 0.99255f), new Quaternion(0.14887f, -0.00169f, -0.00166f, 0.98885f),
+            new Quaternion(0.20789f, -0.00235f, -0.00231f, 0.97815f), new Quaternion(0.26615f, -0.00301f, -0.00296f, 0.96392f),
+            new Quaternion(0.29233f, -0.00331f, -0.00325f, 0.95630f), new Quaternion(0.26615f, -0.00301f, -0.00296f, 0.96392f),
+            new Quaternion(0.20789f, -0.00235f, -0.00231f, 0.97815f), new Quaternion(0.14887f, -0.00169f, -0.00166f, 0.98885f)
+        };
+        private static readonly Quaternion[] _catGrab0Coin = {
+            new Quaternion(-0.48104f, -0.01740f, 0.03025f, 0.87601f), new Quaternion(-0.45032f, -0.01123f, 0.02120f, 0.89255f),
+            new Quaternion(-0.41901f, 0f, 0f, 0.90798f), new Quaternion(-0.43859f, 0.01095f, -0.02135f, 0.89836f),
+            new Quaternion(-0.48104f, 0.01740f, -0.03025f, 0.87601f), new Quaternion(-0.52268f, 0.01295f, -0.02020f, 0.85219f),
+            new Quaternion(-0.54130f, 0f, 0f, 0.84083f), new Quaternion(-0.51148f, -0.01268f, 0.02037f, 0.85896f)
+        };
+        private static readonly Quaternion[] _catGrab0Bell = {
+            new Quaternion(-0.30628f, -0.00133f, 0.04360f, 0.95094f), new Quaternion(-0.28143f, -0.00013f, 0.02999f, 0.95911f),
+            new Quaternion(-0.25634f, 0f, 0f, 0.96659f), new Quaternion(-0.27200f, -0.00017f, -0.02999f, 0.96183f),
+            new Quaternion(-0.30628f, 0.00133f, -0.04360f, 0.95094f), new Quaternion(-0.34048f, 0.00199f, -0.02993f, 0.93977f),
+            new Quaternion(-0.35597f, 0f, 0f, 0.93450f), new Quaternion(-0.33124f, -0.00170f, 0.02995f, 0.94307f)
+        };
+
+        private static void ApplyCatPunch(Transform upper, Transform lower, Transform paw, float side, float swing)
+        {
+            // Stay curled through the crossover, then extend the elbow late in the stroke.
+            float reach = .5f + .5f * side * swing;
+            float extend = reach * reach;
+            // Counter the forward lean of the chest before lifting the paw past the cheek.
+            upper.localRotation = Quaternion.Euler(-6f - 40f * reach, 0f, 0f)
+                * Quaternion.Euler(0f, side * (27f - 14f * reach), side * (63f - 90f * reach));
+            if (lower != null) lower.localRotation = Quaternion.Euler(0f, side * (42f - 33f * extend), side * (18f - 22f * extend));
+            if (paw != null) paw.localRotation = Quaternion.identity;
+        }
+
+        private void GuardCatLimbs(GameObject av, Animator anim, bool walking)
+        {
+            _catIsDragging = false;
+            if (av == null || anim == null || !anim.isHuman || movementKind != "cat" || avatarHidden || hiddenByFullscreen) return;
+
+            var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            var spine = anim.GetBoneTransform(HumanBodyBones.Spine);
+            var chest = anim.GetBoneTransform(HumanBodyBones.Chest);
+            var neck = anim.GetBoneTransform(HumanBodyBones.Neck);
+            var head = anim.GetBoneTransform(HumanBodyBones.Head);
+            var lUpper = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+            var lLower = anim.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+            var lHand = anim.GetBoneTransform(HumanBodyBones.LeftHand);
+            var rUpper = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+            var rLower = anim.GetBoneTransform(HumanBodyBones.RightLowerArm);
+            var rHand = anim.GetBoneTransform(HumanBodyBones.RightHand);
+            var lUpLeg = anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+            var lLoLeg = anim.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+            var rUpLeg = anim.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+            var rLoLeg = anim.GetBoneTransform(HumanBodyBones.RightLowerLeg);
+            if (hips == null || lUpper == null || rUpper == null) return;
+
+            // Check if user is currently picking up / dragging Turbo Granny
+            bool isDragging = false;
+            try
+            {
+                var ctrlDrag = GetCachedAnimCtrl();
+                if (ctrlDrag != null && GetField(ctrlDrag, "isDraggingParam") is int dragHash && anim.GetBool(dragHash))
+                    isDragging = true;
+                if (!isDragging)
+                {
+                    var whDrag = GetCachedWh();
+                    if (whDrag != null && GetField(whDrag, "wasDragging") is bool wd && wd)
+                        isDragging = true;
+                }
+            }
+            catch { }
+            if (_catPreviewGrab) isDragging = true;
+            if (isDragging && !_wasCatDragging)
+                _catGrabVariant = (_catGrabVariant + 1) % 2;
+            _wasCatDragging = isDragging;
+            _catIsDragging = isDragging;
+
+            bool sitting = !isDragging && !string.IsNullOrEmpty(activeSitClipKey);
+            if (sitting && !_wasCatSitting)
+                _catSitVariant = (_catSitVariant + 1) % 3;
+            _wasCatSitting = sitting;
+
+            bool fightGrab = isDragging && (_catGrabVariant == 1);
+            float t = Time.time;
+            float breath = NaturalBreathWave(t, 2.8f);
+            float freq = fightGrab ? 18.5f : 13.0f;
+            float beat = t * freq + .5f * Mathf.Sin(t * 4.5f);
+            float kick = Mathf.Sin(beat * .83f + .7f);
+
+            // Reset Cat_Coin / Cat_Bell (direct children of Character1_Spine1 / Chest) unless overridden by a specific pose
+            var catCoin = chest != null ? chest.Find("Cat_Coin") : null;
+            var catBell = chest != null ? chest.Find("Cat_Bell") : null;
+            if (catCoin != null)
+            {
+                if (!_catCoinRestPosValid || _catCoinRestAv != av)
+                {
+                    _catCoinRestPos = catCoin.localPosition;
+                    _catCoinRestAv = av;
+                    _catCoinRestPosValid = true;
+                }
+                catCoin.localPosition = _catCoinRestPos;
+                catCoin.localRotation = Quaternion.identity;
+            }
+            if (catBell != null) catBell.localRotation = Quaternion.identity;
+
+            // Grab Variant 0 (Eye 3 > <): User's custom 24-frame scruff-held dangling flail loop from pose_turbogranny_grab_eyescrunch_base1.blend!
+            if (isDragging && !fightGrab)
+            {
+                float u = t * 1.35f; // snappy ~0.74s loop cycle matching 24fps Blender feel
+                var cam0 = Camera.main;
+                Quaternion facing0 = cam0 != null ? Quaternion.LookRotation(-cam0.transform.forward, cam0.transform.up) : Quaternion.identity;
+                Quaternion userRot0 = Quaternion.Euler(cfgCatGrabRotX, cfgCatGrabRotY, cfgCatGrabRotZ);
+                hips.rotation = facing0 * userRot0 * new Quaternion(-0.09842f, 0f, 0f, 0.99515f);
+                if (spine != null) spine.localRotation = SampleLoopQ(_catGrab0Spine, u);
+                if (chest != null) chest.localRotation = new Quaternion(0.25834f, 0f, 0f, 0.96605f);
+                if (neck != null) neck.localRotation = new Quaternion(-0.16928f, 0f, 0f, 0.98557f);
+                if (head != null) head.localRotation = SampleLoopQ(_catGrab0Head, u);
+                lUpper.localRotation = SampleLoopQ(_catGrab0LArm, u);
+                if (lLower != null) lLower.localRotation = SampleLoopQ(_catGrab0LFore, u);
+                if (lHand != null) lHand.localRotation = Quaternion.identity;
+                rUpper.localRotation = SampleLoopQ(_catGrab0RArm, u);
+                if (rLower != null) rLower.localRotation = SampleLoopQ(_catGrab0RFore, u);
+                if (rHand != null) rHand.localRotation = Quaternion.identity;
+                if (lUpLeg != null) lUpLeg.localRotation = SampleLoopQ(_catGrab0LUpLeg, u);
+                if (lLoLeg != null) lLoLeg.localRotation = SampleLoopQ(_catGrab0LLeg, u);
+                if (rUpLeg != null) rUpLeg.localRotation = SampleLoopQ(_catGrab0RUpLeg, u);
+                if (rLoLeg != null) rLoLeg.localRotation = SampleLoopQ(_catGrab0RLeg, u);
+                if (catCoin != null) catCoin.localRotation = SampleLoopQ(_catGrab0Coin, u);
+                if (catBell != null) catBell.localRotation = SampleLoopQ(_catGrab0Bell, u);
+                var lfG = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                var rfG = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+                if (lfG != null) lfG.localRotation = Quaternion.identity;
+                if (rfG != null) rfG.localRotation = Quaternion.identity;
+                return;
+            }
+
+            // Sit Variant 0: Crossed-legs lean-back braced on both paws (from pose_turbogranny_crossed_legs_sitting2.blend)
+            if (sitting && _catSitVariant == 0)
+            {
+                // Lower hips so both braced palms sit 100% flush ON TOP of the taskbar while crossed legs drape over the edge!
+                hips.localPosition = new Vector3(0f, GetCanonicalSeatY("TurboGranny") - 0.030f, 0.06756f);
+                hips.localRotation = new Quaternion(-0.31614f, 0f, 0f, 0.94871f);
+                if (spine != null) spine.localRotation = new Quaternion(-0.23812f, 0f, 0f, 0.97123f) * Quaternion.Euler(-2.8f * breath, 0f, 0f);
+                if (chest != null) chest.localRotation = new Quaternion(0.31088f, 0f, 0f, 0.95045f) * Quaternion.Euler(-2.6f * breath, 0f, 0f);
+                if (neck != null) neck.localRotation = Quaternion.identity;
+                if (head != null) head.localRotation = new Quaternion(0.29738f, 0f, 0f, 0.95476f) * Quaternion.Euler(2.0f * breath, Mathf.Sin(t * 0.65f) * 3.0f, 0f);
+
+                // Natural -26 deg tilt + 1.2cm forward offset keeps coin cleanly resting on top of her belly (AO stain removed!)
+                if (catCoin != null)
+                {
+                    catCoin.localPosition = _catCoinRestPos + new Vector3(0f, 0f, 0.012f);
+                    catCoin.localRotation = Quaternion.Euler(-26f + 3.2f * breath, 0f, 0f);
+                }
+                if (catBell != null) catBell.localRotation = Quaternion.Euler(-8f + 2.2f * breath, 0f, 0f);
+
+                lUpper.localRotation = new Quaternion(0.19649f, -0.36007f, 0.30663f, 0.85891f);
+                if (lLower != null) lLower.localRotation = Quaternion.identity;
+                if (lHand != null) lHand.localRotation = new Quaternion(0.29876f, -0.37149f, -0.27852f, 0.83376f);
+
+                rUpper.localRotation = new Quaternion(0.19187f, 0.39982f, -0.34176f, 0.82857f);
+                if (rLower != null) rLower.localRotation = Quaternion.identity;
+                if (rHand != null) rHand.localRotation = new Quaternion(0.23974f, 0.39794f, 0.29834f, 0.83376f);
+
+                // Crossed legs with a subtle relaxed bounce on the top crossed leg
+                float legBob = Mathf.Sin(t * 1.7f) * 3.0f;
+                if (lUpLeg != null) lUpLeg.localRotation = new Quaternion(-0.40781f, 0.11685f, 0.21743f, 0.87907f);
+                if (lLoLeg != null) lLoLeg.localRotation = Quaternion.identity;
+                if (rUpLeg != null) rUpLeg.localRotation = new Quaternion(-0.64510f, -0.16719f, -0.16737f, 0.72655f) * Quaternion.Euler(legBob, 0f, 0f);
+                if (rLoLeg != null) rLoLeg.localRotation = Quaternion.identity;
+                var lfC = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                var rfC = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+                if (lfC != null) lfC.localRotation = new Quaternion(-0.17226f, 0.07784f, -0.27478f, 0.94274f);
+                if (rfC != null) rfC.localRotation = Quaternion.identity;
+                return;
+            }
+
+            // Sit Variant 1: Laying-down lounging sitting pose (exact Unity quaternions from pose_turbogranny_laying_base1.blend)
+            if (sitting && _catSitVariant == 1)
+            {
+                hips.localPosition = new Vector3(0f, GetCanonicalSeatY("TurboGranny") + 0.0644f, 0.06756f);
+                hips.localRotation = new Quaternion(-0.14773f, 0.20656f, -0.56265f, 0.78673f);
+                if (spine != null) spine.localRotation = new Quaternion(0.13469f, -0.04600f, 0f, 0.98982f) * Quaternion.Euler(-3.4f * breath, 0f, 0f);
+                if (chest != null) chest.localRotation = Quaternion.Euler(-2.6f * breath, 0f, 0f);
+                if (neck != null) neck.localRotation = new Quaternion(0.20366f, -0.09324f, 0.19155f, 0.95558f);
+                if (head != null) head.localRotation = Quaternion.Euler(2.0f * breath, Mathf.Sin(t * 0.6f) * 2.5f, 0f);
+                if (catCoin != null) catCoin.localRotation = Quaternion.Euler(3.0f * breath, 0f, 0f);
+                if (catBell != null) catBell.localRotation = Quaternion.Euler(2.0f * breath, 0f, 0f);
+
+                lUpper.localRotation = new Quaternion(0.02664f, 0f, 0.53220f, 0.84620f) * Quaternion.Euler(0f, 0f, -3.5f * breath);
+                if (lLower != null) lLower.localRotation = new Quaternion(0.49073f, 0.01514f, 0.07559f, 0.86790f);
+                if (lHand != null) lHand.localRotation = Quaternion.identity;
+
+                rUpper.localRotation = new Quaternion(0.19663f, -0.27938f, 0.51456f, 0.78646f);
+                if (rLower != null) rLower.localRotation = new Quaternion(0f, 0f, 0.11365f, 0.99352f);
+                if (rHand != null) rHand.localRotation = Quaternion.identity;
+
+                if (lUpLeg != null) lUpLeg.localRotation = new Quaternion(-0.35823f, 0.16918f, 0.10272f, 0.91241f);
+                if (lLoLeg != null) lLoLeg.localRotation = Quaternion.identity;
+                if (rUpLeg != null) rUpLeg.localRotation = new Quaternion(0f, 0f, -0.15870f, 0.98733f);
+                if (rLoLeg != null) rLoLeg.localRotation = new Quaternion(0.12323f, -0.00128f, 0f, 0.99238f) * Quaternion.Euler(Mathf.Sin(t * 1.5f) * 3.0f, 0f, 0f);
+                var lfL = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                var rfL = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+                if (lfL != null) lfL.localRotation = Quaternion.identity;
+                if (rfL != null) rfL.localRotation = Quaternion.identity;
+                return;
+            }
+
+            // Sit Variant 2: User's angled 3/4 upright sit (exact Unity quaternions from pose_turbogranny_upright_sit_base1.blend)
+            if (sitting && _catSitVariant == 2)
+            {
+                hips.localPosition = new Vector3(0f, GetCanonicalSeatY("TurboGranny") + 0.010f, 0.06756f);
+                hips.localRotation = new Quaternion(-0.14855f, -0.14855f, -0.04904f, 0.97645f);
+                if (spine != null) spine.localRotation = new Quaternion(-0.01790f, 0.02027f, 0.02405f, 0.99934f) * Quaternion.Euler(-3.4f * breath, 0f, 0f);
+                if (chest != null) chest.localRotation = Quaternion.Euler(-2.6f * breath, 0f, 0f);
+                if (neck != null) neck.localRotation = new Quaternion(0.21562f, 0.01670f, -0.00657f, 0.97631f);
+                if (head != null) head.localRotation = new Quaternion(0.00228f, 0.10450f, -0.02170f, 0.99429f) * Quaternion.Euler(2.0f * breath, Mathf.Sin(t * 0.65f) * 2.5f, 0f);
+
+                if (catCoin != null) catCoin.localRotation = Quaternion.Euler(-14f + 3.2f * breath, 0f, 0f);
+                if (catBell != null) catBell.localRotation = Quaternion.Euler(-5f + 2.2f * breath, 0f, 0f);
+
+                lUpper.localRotation = new Quaternion(0.13496f, -0.17138f, 0.48611f, 0.84623f) * Quaternion.Euler(0f, 0f, -3.8f * breath);
+                if (lLower != null) lLower.localRotation = new Quaternion(0f, -0.08716f, 0f, 0.99619f);
+                if (lHand != null) lHand.localRotation = new Quaternion(0.05721f, -0.04511f, 0.11985f, 0.99012f);
+
+                rUpper.localRotation = new Quaternion(-0.13605f, 0.17276f, -0.49004f, 0.84351f) * Quaternion.Euler(0f, 0f, 3.8f * breath);
+                if (rLower != null) rLower.localRotation = new Quaternion(0f, 0.08716f, 0f, 0.99619f);
+                if (rHand != null) rHand.localRotation = new Quaternion(-0.01097f, 0.03875f, -0.11355f, 0.99272f);
+
+                float kickU = Mathf.Sin(t * 1.6f) * 2.5f;
+                if (lUpLeg != null) lUpLeg.localRotation = new Quaternion(-0.62565f, -0.08565f, -0.11264f, 0.76716f) * Quaternion.Euler(kickU * 0.4f, 0f, 0f);
+                if (lLoLeg != null) lLoLeg.localRotation = new Quaternion(0.22492f, 0.00255f, 0.00250f, 0.97437f);
+                if (rUpLeg != null) rUpLeg.localRotation = new Quaternion(-0.65565f, 0.10732f, 0.13870f, 0.73442f) * Quaternion.Euler(-kickU, 0f, 0f);
+                if (rLoLeg != null) rLoLeg.localRotation = new Quaternion(0.22492f, -0.00255f, -0.00250f, 0.97437f);
+                var lfU = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                var rfU = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+                if (lfU != null) lfU.localRotation = Quaternion.identity;
+                if (rfU != null) rfU.localRotation = Quaternion.identity;
+                return;
+            }
+
+            // While sitting, keep both paws relaxed down at her sides in a cozy 3/4 angled sit.
+            if (sitting)
+            {
+                float armB = 1.8f * breath;
+                lUpper.localRotation = Quaternion.Euler(10f, 14f, 44f - armB);
+                rUpper.localRotation = Quaternion.Euler(10f, -14f, -44f + armB);
+                if (lLower != null) lLower.localRotation = Quaternion.Euler(0f, 0f, 10f);
+                if (rLower != null) rLower.localRotation = Quaternion.Euler(0f, 0f, -10f);
+                if (lHand != null) lHand.localRotation = Quaternion.identity;
+                if (rHand != null) rHand.localRotation = Quaternion.identity;
+            }
+            else if (fightGrab)
+            {
+                // Eye 7. Hips lead each shoulder, then the hanging ornaments trail the strike.
+                float swing = Mathf.Sin(beat);
+                float drive = Mathf.Sin(beat + .35f);
+                float impact = -Mathf.Cos(2f * beat - .35f);
+                var cam = Camera.main;
+                Quaternion facing = cam != null ? Quaternion.LookRotation(-cam.transform.forward, cam.transform.up) : Quaternion.identity;
+                Quaternion grab = Quaternion.Euler(cfgCatGrab1RotX, cfgCatGrab1RotY, cfgCatGrab1RotZ);
+                hips.rotation = facing * grab * Quaternion.Euler(9f + 1.8f * impact, 5f * drive, -3f * drive);
+                // Absolute bind-relative offset prevents drift when the preview is left on.
+                hips.localPosition = CatBindHips + hips.localRotation * new Vector3(-.009f * drive, .004f * impact, .005f * impact);
+                float lean = 15f + 3f * kick + 2f * impact;
+                if (spine != null) spine.localRotation = Quaternion.Euler(lean, 6f * drive, -2f * drive);
+                if (chest != null) chest.localRotation = Quaternion.Euler(10f + 2f * impact, 8f * swing, -3f * swing);
+                if (neck != null) neck.localRotation = Quaternion.identity;
+                if (head != null) head.localRotation = Quaternion.Euler(-13f - lean - 3f * impact, -9f * swing + 3f * kick, 4f * swing);
+                ApplyCatPunch(lUpper, lLower, lHand, 1f, swing);
+                ApplyCatPunch(rUpper, rLower, rHand, -1f, swing);
+                float drag = Mathf.Sin(beat - .85f);
+                if (catCoin != null) catCoin.localRotation = Quaternion.Euler(-35f + 5f * impact, -6f * drag, 10f * drag);
+                if (catBell != null) catBell.localRotation = Quaternion.Euler(-28f + 6f * impact, 0f, 14f * Mathf.Sin(beat - .55f));
+            }
+            else
+            {
+                float angle = 38f - 4.2f * breath;
+                lUpper.localRotation = Quaternion.Euler(0f, 8f, angle);
+                rUpper.localRotation = Quaternion.Euler(0f, -8f, -angle);
+                if (lLower != null) lLower.localRotation = Quaternion.Euler(0f, 0f, 22f);
+                if (rLower != null) rLower.localRotation = Quaternion.Euler(0f, 0f, -22f);
+                if (lHand != null) lHand.localRotation = Quaternion.identity;
+                if (rHand != null) rHand.localRotation = Quaternion.identity;
+            }
+            if (walking && !isDragging && !sitting)
+            {
+                // Layer visible breathing even during walking/locomotion
+                if (spine != null) spine.localRotation *= Quaternion.Euler(-2.6f * breath, 0f, 0f);
+                if (chest != null) chest.localRotation *= Quaternion.Euler(-2.0f * breath, 0f, 0f);
+                if (catCoin != null) catCoin.localRotation = Quaternion.Euler(2.5f * breath, 0f, 0f);
+                if (catBell != null) catBell.localRotation = Quaternion.Euler(1.8f * breath, 0f, 0f);
+                return;
+            }
+
+            // Bind-pose ankle height is .01368, with both paw soles at Y=0.
+            // A human idle moves the pelvis even if all leg angles are zero.
+            if (sitting)
+            {
+                hips.localPosition = new Vector3(0f, GetCanonicalSeatY("TurboGranny") + .032f, .06756f);
+                // Sassy 3/4 angled sit instead of stiff dead-on 0 deg
+                hips.localRotation = Quaternion.Euler(-4f, 18f, 0f);
+            }
+            else if (!fightGrab)
+            {
+                if (fallAnimRunning) return;
+                // Keep Turbo Granny's hips & short legs planted solidly on the taskbar across ALL standing animations
+                // (including MateEngine idle variations & reactions — never float/sway in mid-air like Tinker Bell!)
+                hips.localRotation = Quaternion.identity;
+                hips.localPosition = CatBindHips;
+                // Preserve intentional desktop placement away from the taskbar.
+                float correction = GetTaskbarFloorWorldY(av) - av.transform.position.y;
+                if (Mathf.Abs(correction) < .065f * av.transform.lossyScale.y)
+                    hips.position += Vector3.up * correction;
+            }
+
+            if (!fightGrab)
+            {
+                float lean = sitting ? -2.0f - 3.4f * breath : -3.6f * breath;
+                if (spine != null) spine.localRotation = Quaternion.Euler(lean, sitting ? -3f : 0f, sitting ? -2f : 0f);
+                if (chest != null) chest.localRotation = Quaternion.Euler(-2.8f * breath, 0f, 0f);
+                if (catCoin != null) catCoin.localRotation = Quaternion.Euler(-4f + 3.2f * breath, 0f, 0f);
+                if (catBell != null) catBell.localRotation = Quaternion.Euler(-2f + 2.2f * breath, 0f, 0f);
+                if (sitting)
+                {
+                    if (neck != null) neck.localRotation = Quaternion.identity;
+                    if (head != null) head.localRotation = Quaternion.Euler(breath * 2.0f, -12f + Mathf.Sin(t * 0.65f) * 3.0f, 2.5f);
+                }
+                else if (head != null)
+                {
+                    head.localRotation *= Quaternion.Euler(1.8f * breath, 0f, 0f);
+                }
+            }
+
+            float thigh = sitting ? -80f : isDragging ? -14f : 0f;
+            float spread = sitting ? 17f : isDragging ? 12f : 0f;
+            float stride = fightGrab ? 54f * kick : (sitting ? Mathf.Sin(t * 1.6f) * 3.0f : 0f);
+            float splay = isDragging ? 14f : sitting ? 4f : 0f;
+            if (lUpLeg != null) lUpLeg.localRotation = Quaternion.Euler(thigh + 2f + stride * 0.4f, -spread + 2f, -splay);
+            if (rUpLeg != null) rUpLeg.localRotation = Quaternion.Euler(thigh - 3f - stride, spread + 2f, splay);
+            float bend = sitting ? 26f : isDragging ? 21f : 0f;
+            float flick = isDragging ? 17f * Mathf.Sin(beat * .83f) : 0f;
+            if (lLoLeg != null) lLoLeg.localRotation = Quaternion.Euler(bend + flick, 0f, 0f);
+            if (rLoLeg != null) rLoLeg.localRotation = Quaternion.Euler(bend - flick, 0f, 0f);
+            var lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+            var rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+            if (lf != null) lf.localRotation = Quaternion.identity;
+            if (rf != null) rf.localRotation = Quaternion.identity;
+        }
+
+        private static void CurlHandFingers(Animator anim, bool isLeft, float curlDeg, float weight)
+        {
+            var bones = isLeft
+                ? new[] {
+                    HumanBodyBones.LeftIndexProximal, HumanBodyBones.LeftMiddleProximal, HumanBodyBones.LeftRingProximal, HumanBodyBones.LeftLittleProximal,
+                    HumanBodyBones.LeftIndexIntermediate, HumanBodyBones.LeftMiddleIntermediate, HumanBodyBones.LeftRingIntermediate, HumanBodyBones.LeftLittleIntermediate
+                }
+                : new[] {
+                    HumanBodyBones.RightIndexProximal, HumanBodyBones.RightMiddleProximal, HumanBodyBones.RightRingProximal, HumanBodyBones.RightLittleProximal,
+                    HumanBodyBones.RightIndexIntermediate, HumanBodyBones.RightMiddleIntermediate, HumanBodyBones.RightRingIntermediate, HumanBodyBones.RightLittleIntermediate
+                };
+            float zSign = isLeft ? 1f : -1f;
+            Quaternion target = Quaternion.Euler(0f, 0f, zSign * curlDeg);
+            for (int i = 0; i < bones.Length; i++)
+            {
+                var b = anim.GetBoneTransform(bones[i]);
+                if (b != null) b.localRotation = Quaternion.Slerp(b.localRotation, target, weight);
+            }
+        }
+
+        // A continuous phase warp shortens the inhale without a pause or
+        // acceleration discontinuity at the top or bottom of a breath.
+        private static float NaturalBreathWave(float t, float period = 3.8f)
+        {
+            float phase = 2f * (float)Math.PI * ((t % period) / period);
+            phase += .34f * (1f - Mathf.Cos(phase));
+            return .5f - .5f * Mathf.Cos(phase);
+        }
+
+        // In MateEngine's plain sit (sit1), stop horizontal sliding, layer subtle breathing, and cycle through 4 clean masculine sit poses
+        // for Okarun / Turbo Okarun:
+        //   0: Hands resting flat palm-down on both knees (zero karate-chop, zero finger clipping)
+        //   1: Lean-Back Cool Sit (leaning back ~20 deg, arms braced behind hips, palms flat with fingers pointing back)
+        //   2: Arms Crossed (from pose_arms_crossed_base1.blend)
+        //   3: Hunched Elbows on Knees, head looking forward (from pose_arms_crossed_base2.blend)
+        private void ApplyMaleSitHandsOnKnees(GameObject av, Animator anim)
+        {
+            bool inMaleSit1 = (av != null && anim != null && anim.isHuman && !mainCompassRunner.Active && !avatarHidden && !hiddenByFullscreen &&
+                (movementKind == "okarun" || movementKind == "turbo") &&
+                string.Equals(activeSitClipKey, "sit1", StringComparison.OrdinalIgnoreCase));
+
+            if (inMaleSit1 && !_wasInMaleSit1)
+                _maleSitVariant = (_maleSitVariant + 1) % 4;
+            _wasInMaleSit1 = inMaleSit1;
+
+            _maleSitHandsBlend = Mathf.MoveTowards(_maleSitHandsBlend, inMaleSit1 ? 1f : 0f, Time.deltaTime * 4.5f);
+            if (_maleSitHandsBlend <= 0.001f || av == null || anim == null) return;
+
+            int variant = Mathf.Clamp(_maleSitVariant, 0, 3);
+            float w = Mathf.SmoothStep(0f, 1f, _maleSitHandsBlend);
+            float scale = Mathf.Max(0.05f, av.transform.lossyScale.y);
+            Vector3 avUp = av.transform.up;
+            var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            if (hips == null) return;
+            bool turbo = movementKind == "turbo";
+            bool brace = variant == 1;
+
+            // sit1 animates all six pelvis channels. The Blender poses start
+            // upright, so pin the complete frame before posing either leg.
+            var seat = new Vector3(0f, turbo ? 1.103f : .821f, -.115f);
+            hips.localPosition = Vector3.Lerp(hips.localPosition, seat, w);
+            hips.localRotation = Quaternion.Slerp(hips.localRotation,
+                Quaternion.Euler(0f, brace ? -5f : -17f, 0f), w);
+            float spread = variant == 0 ? 6f : brace ? 9f : variant == 2 ? 13f : turbo ? 15f : 19f;
+            float thigh = variant == 3 ? (turbo ? -91f : -86f) : -86f;
+            float shin = variant == 0 ? 5f : 0f;
+            SetBone(HumanBodyBones.LeftUpperLeg, Quaternion.Euler(thigh, -spread, 0f));
+            SetBone(HumanBodyBones.RightUpperLeg, Quaternion.Euler(thigh, spread, 0f));
+            SetBone(HumanBodyBones.LeftLowerLeg, Quaternion.Euler(91f, 0f, shin));
+            SetBone(HumanBodyBones.RightLowerLeg, Quaternion.Euler(91f, 0f, -shin));
+            SetBone(HumanBodyBones.LeftFoot, Quaternion.identity);
+            SetBone(HumanBodyBones.RightFoot, Quaternion.identity);
+            SetBone(HumanBodyBones.LeftToes, Quaternion.identity);
+            SetBone(HumanBodyBones.RightToes, Quaternion.identity);
+
+            if (variant == 2) { ApplyCrossedArms(anim, avUp, w, false); return; }
+            if (variant == 3) { ApplyHunchedElbowsOnKnees(anim, avUp, w); return; }
+
+            float b = NaturalBreathWave(Time.time, brace ? 4f : 3.9f);
+            SetBone(HumanBodyBones.Spine, Quaternion.Euler((brace ? -23f : 11f) - .6f * b, 0f, 0f));
+            SetBone(HumanBodyBones.Chest, Quaternion.Euler((brace ? -12f : 0f) - 1.2f * b, 0f, 0f));
+            SetBone(HumanBodyBones.UpperChest, Quaternion.Euler((brace ? -4f : 0f) - .4f * b, 0f, 0f));
+            SetBone(HumanBodyBones.Neck, Quaternion.Euler((brace ? 19f : -7f) + 1.2f * b, 0f, 0f));
+            SetBone(HumanBodyBones.Head, Quaternion.Euler(brace ? 16f : 0f, 0f, 0f));
+            float shoulder = (brace ? 13f : 6f) - .7f * b;
+            SetBone(HumanBodyBones.LeftShoulder, Quaternion.Euler(0f, 0f, shoulder));
+            SetBone(HumanBodyBones.RightShoulder, Quaternion.Euler(0f, 0f, -shoulder));
+
+            Vector3 forward = hips.forward;
+            Vector3 right = hips.right;
+            float edgeY = hips.position.y - (turbo ? .15f : .09f) * scale;
+            var cam = Camera.main;
+            if (brace && cam != null && inMaleSit1)
+            {
+                var point = cam.WorldToScreenPoint(hips.position);
+                point.y = GetSeatWindowTopPx(GetCurrentMonitorTaskbarPixels());
+                edgeY = cam.ScreenToWorldPoint(point).y;
+            }
+            PoseArm(true);
+            PoseArm(false);
+
+            void SetBone(HumanBodyBones id, Quaternion rotation)
+            {
+                var bone = anim.GetBoneTransform(id);
+                if (bone != null) bone.localRotation = Quaternion.Slerp(bone.localRotation, rotation, w);
+            }
+
+            void PoseArm(bool left)
+            {
+                var upper = anim.GetBoneTransform(left ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm);
+                var lower = anim.GetBoneTransform(left ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm);
+                var hand = anim.GetBoneTransform(left ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand);
+                var knee = anim.GetBoneTransform(left ? HumanBodyBones.LeftLowerLeg : HumanBodyBones.RightLowerLeg);
+                if (!upper || !lower || !hand || !knee) return;
+                Vector3 outward = left ? -right : right;
+                float unit = (turbo ? 1f : .89f) * scale;
+                Vector3 target, pole;
+                Quaternion palm;
+                if (brace)
+                {
+                    // Keep the fingers visible beyond the silhouette. The wrist
+                    // sits one palm thickness above the actual window edge.
+                    // Use the resting shoulder projection so breathing never
+                    // slides the palms along the edge.
+                    float wristY = edgeY + .023f * unit;
+                    float drop = hips.position.y + (turbo ? .318f : .356f) * scale - wristY;
+                    float back = (turbo ? .198f : .213f) * scale + drop * .364f; // tan(20 degrees)
+                    target = hips.position + outward * (.294f * unit) - forward * back;
+                    target.y = wristY;
+                    pole = -forward + outward * .45f;
+                    palm = Quaternion.LookRotation(forward * .87f + outward * .5f, avUp + outward * .04f);
+                }
+                else
+                {
+                    // Place the middle of the palm, rather than the wrist, on
+                    // the knee centerline in the seated character's frame.
+                    target = knee.position + (avUp * .089f - forward * .068f) * unit;
+                    pole = outward * .85f - forward * .45f - avUp * .25f;
+                    palm = Quaternion.LookRotation(-outward, avUp + forward * .17f);
+                }
+
+                // Start with a straight arm so the IK bend pole cannot inherit
+                // any of the baked clip's elbow sway or forearm twist.
+                var oldUpper = upper.localRotation;
+                var oldLower = lower.localRotation;
+                upper.rotation = hips.rotation;
+                lower.localRotation = Quaternion.identity;
+                SolveTwoBoneLegIK(upper, lower, hand, target, pole.normalized, 1f);
+                upper.localRotation = Quaternion.Slerp(oldUpper, upper.localRotation, w);
+                lower.localRotation = Quaternion.Slerp(oldLower, lower.localRotation, w);
+                hand.rotation = Quaternion.Slerp(hand.rotation, palm, w);
+                CurlHandFingers(anim, left, brace ? 5f : 14f, w);
+            }
+        }
+
+        private float crossedIdleTime, crossedIdleWeight;
+
+        private void UpdateCrossedIdle(Animator anim, bool canIdle)
+        {
+            if (!canIdle || anim == null || !anim.isHuman ||
+                (movementKind != "okarun" && movementKind != "turbo") ||
+                mainGraphActive || mainCompassRunner.Active || fallAnimRunning ||
+                !anim.GetCurrentAnimatorStateInfo(0).IsName("Idle"))
+            {
+                crossedIdleTime = crossedIdleWeight = 0f;
+                return;
+            }
+            crossedIdleTime = (crossedIdleTime + Time.deltaTime) % 24f;
+            bool crossed = crossedIdleTime >= 4f && crossedIdleTime < 11f && !anim.IsInTransition(0);
+            crossedIdleWeight = Mathf.MoveTowards(crossedIdleWeight, crossed ? 1f : 0f, Time.deltaTime * 2f);
+            if (crossedIdleWeight > 0f)
+                ApplyCrossedArms(anim, anim.transform.up, Mathf.SmoothStep(0f, 1f, crossedIdleWeight), true);
+        }
+
+        private static void ApplyCrossedArms(Animator anim, Vector3 avUp, float w, bool standing)
+        {
+            var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            var spine = anim.GetBoneTransform(HumanBodyBones.Spine);
+            var neck = anim.GetBoneTransform(HumanBodyBones.Neck);
+            var lUpper = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+            var lLower = anim.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+            var lHand = anim.GetBoneTransform(HumanBodyBones.LeftHand);
+            var rUpper = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+            var rLower = anim.GetBoneTransform(HumanBodyBones.RightLowerArm);
+            var rHand = anim.GetBoneTransform(HumanBodyBones.RightHand);
+            if (!lUpper || !lLower || !lHand || !rUpper || !rLower || !rHand) return;
+            // Blender's rest-basis conjugation R * delta * inverse(R)
+            // maps to Unity (x,-z,y,w). The source clavicles and chest
+            // are neutral. Retaining sit1's shrug raises both elbows.
+            float b2 = NaturalBreathWave(Time.time, 3.8f);
+            SetBone(HumanBodyBones.LeftShoulder, Quaternion.Euler(0f, 0f, 0.6f * b2));
+            SetBone(HumanBodyBones.RightShoulder, Quaternion.Euler(0f, 0f, -0.6f * b2));
+            SetBone(HumanBodyBones.Chest, Quaternion.Euler(-1.2f * b2, 0f, 0f));
+            SetBone(HumanBodyBones.UpperChest, Quaternion.Euler(-0.4f * b2, 0f, 0f));
+            // Level the upper body for the standing version as well.
+            if (spine != null && hips != null)
+            {
+                var forward = standing ? anim.transform.forward : hips.forward;
+                var level = Quaternion.LookRotation(Vector3.ProjectOnPlane(forward, avUp), avUp);
+                var target = Quaternion.Inverse(hips.rotation) * level * Quaternion.Euler(-6f - 0.5f * b2, 0f, 0f);
+                spine.localRotation = Quaternion.Slerp(spine.localRotation, target, w);
+            }
+            SetBone(HumanBodyBones.Head, Quaternion.identity);
+            if (neck != null) neck.localRotation = Quaternion.Slerp(neck.localRotation, new Quaternion(0.0349f, 0f, 0f, 0.99939f) * Quaternion.Euler(0.9f * b2, 0f, 0f), w);
+
+            lUpper.localRotation = Quaternion.Slerp(lUpper.localRotation, new Quaternion(0.36643f, 0.64001f, 0.10984f, 0.66637f), w);
+            lLower.localRotation = Quaternion.Slerp(lLower.localRotation, new Quaternion(-0.19056f, 0.76511f, 0.08715f, 0.60884f), w);
+            lHand.localRotation  = Quaternion.Slerp(lHand.localRotation, Quaternion.identity, w);
+
+            rUpper.localRotation = Quaternion.Slerp(rUpper.localRotation, new Quaternion(0.21913f, -0.63356f, -0.23834f, 0.70269f), w);
+            rLower.localRotation = Quaternion.Slerp(rLower.localRotation, new Quaternion(-0.06663f, -0.70573f, 0.02114f, 0.70502f), w);
+            rHand.localRotation  = Quaternion.Slerp(rHand.localRotation, new Quaternion(-0.01707f, 0.00925f, -0.10131f, 0.99467f), w);
+
+            // Exact finger poses from pose_arms_crossed_base1.blend
+            void SetBone(HumanBodyBones hb, Quaternion q) { var b = anim.GetBoneTransform(hb); if (b != null) b.localRotation = Quaternion.Slerp(b.localRotation, q, w); }
+            var qLF = new Quaternion(0f, 0f, 0.70711f, 0.70711f);
+            foreach (var hb in new[] {
+                HumanBodyBones.LeftIndexProximal, HumanBodyBones.LeftIndexIntermediate, HumanBodyBones.LeftIndexDistal,
+                HumanBodyBones.LeftMiddleProximal, HumanBodyBones.LeftMiddleIntermediate, HumanBodyBones.LeftMiddleDistal,
+                HumanBodyBones.LeftRingProximal, HumanBodyBones.LeftRingIntermediate, HumanBodyBones.LeftRingDistal,
+                HumanBodyBones.LeftLittleProximal, HumanBodyBones.LeftLittleIntermediate, HumanBodyBones.LeftLittleDistal
+            }) SetBone(hb, qLF);
+            var qLT = new Quaternion(-0.06098f, -0.2015f, -0.26955f, 0.93969f);
+            SetBone(HumanBodyBones.LeftThumbProximal, qLT);
+            SetBone(HumanBodyBones.LeftThumbIntermediate, qLT);
+            SetBone(HumanBodyBones.LeftThumbDistal, qLT);
+
+            var qR1 = new Quaternion(0f, 0f, -0.37346f, 0.92764f);
+            var qR2 = new Quaternion(0f, 0f, -0.21156f, 0.97737f);
+            var qR3 = new Quaternion(0f, 0f, -0.29449f, 0.95565f);
+            var qRR = new Quaternion(0f, 0f, -0.43677f, 0.89957f);
+            SetBone(HumanBodyBones.RightIndexProximal, qR1); SetBone(HumanBodyBones.RightIndexIntermediate, qR2); SetBone(HumanBodyBones.RightIndexDistal, qR3);
+            SetBone(HumanBodyBones.RightMiddleProximal, qR1); SetBone(HumanBodyBones.RightMiddleIntermediate, qR2); SetBone(HumanBodyBones.RightMiddleDistal, qR3);
+            SetBone(HumanBodyBones.RightRingProximal, qR1); SetBone(HumanBodyBones.RightRingIntermediate, qRR); SetBone(HumanBodyBones.RightRingDistal, qRR);
+            SetBone(HumanBodyBones.RightLittleProximal, qR1); SetBone(HumanBodyBones.RightLittleIntermediate, qRR); SetBone(HumanBodyBones.RightLittleDistal, qRR);
+            SetBone(HumanBodyBones.RightThumbProximal, new Quaternion(0.03148f, 0.05587f, 0.26242f, 0.96282f));
+            SetBone(HumanBodyBones.RightThumbIntermediate, new Quaternion(0.08896f, 0.15165f, -0.06139f, 0.98251f));
+            SetBone(HumanBodyBones.RightThumbDistal, new Quaternion(0.11574f, 0.1973f, -0.07987f, 0.9702f));
+        }
+
+        // Exact hunched, elbows-on-knees, head-forward sitting pose from pose_arms_crossed_base2.blend + subtle breathing
+        private static void ApplyHunchedElbowsOnKnees(Animator anim, Vector3 avUp, float w)
+        {
+            var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            var spine = anim.GetBoneTransform(HumanBodyBones.Spine);
+            var chest = anim.GetBoneTransform(HumanBodyBones.Chest);
+            var neck = anim.GetBoneTransform(HumanBodyBones.Neck);
+            var head = anim.GetBoneTransform(HumanBodyBones.Head);
+            var lUpper = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+            var lLower = anim.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+            var lHand = anim.GetBoneTransform(HumanBodyBones.LeftHand);
+            var rUpper = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+            var rLower = anim.GetBoneTransform(HumanBodyBones.RightLowerArm);
+            var rHand = anim.GetBoneTransform(HumanBodyBones.RightHand);
+            if (!lUpper || !lLower || !lHand || !rUpper || !rLower || !rHand) return;
+
+            void SetBone(HumanBodyBones hb, Quaternion q) { var b = anim.GetBoneTransform(hb); if (b != null) b.localRotation = Quaternion.Slerp(b.localRotation, q, w); }
+
+            float b3 = NaturalBreathWave(Time.time, 3.8f);
+            SetBone(HumanBodyBones.LeftShoulder, Quaternion.Euler(0f, 0f, 0.6f * b3));
+            SetBone(HumanBodyBones.RightShoulder, Quaternion.Euler(0f, 0f, -0.6f * b3));
+            SetBone(HumanBodyBones.UpperChest, Quaternion.Euler(-0.4f * b3, 0f, 0f));
+
+            if (spine != null && hips != null)
+            {
+                var level = Quaternion.LookRotation(Vector3.ProjectOnPlane(hips.forward, avUp), avUp);
+                var qSpine = new Quaternion(0.27073f, 0f, 0f, 0.96266f) * Quaternion.Euler(-0.5f * b3, 0f, 0f);
+                var target = Quaternion.Inverse(hips.rotation) * level * qSpine;
+                spine.localRotation = Quaternion.Slerp(spine.localRotation, target, w);
+            }
+            if (chest != null)
+            {
+                var qChest = new Quaternion(0.37962f, 0f, 0f, 0.92514f) * Quaternion.Euler(-1.3f * b3, 0f, 0f);
+                chest.localRotation = Quaternion.Slerp(chest.localRotation, qChest, w);
+            }
+            if (neck != null) neck.localRotation = Quaternion.Slerp(neck.localRotation, new Quaternion(-0.35353f, 0f, 0f, 0.93542f) * Quaternion.Euler(1.1f * b3, 0f, 0f), w);
+            if (head != null) head.localRotation = Quaternion.Slerp(head.localRotation, Quaternion.Euler(-19f, 0f, 0f), w);
+
+            lUpper.localRotation = Quaternion.Slerp(lUpper.localRotation, new Quaternion(0.11530f, 0.63881f, -0.11663f, 0.75168f), w);
+            lLower.localRotation = Quaternion.Slerp(lLower.localRotation, new Quaternion(-0.22760f, 0.76010f, 0.05686f, 0.60598f), w);
+            lHand.localRotation  = Quaternion.Slerp(lHand.localRotation,  new Quaternion(0.34846f, -0.04925f, -0.01105f, 0.93596f), w);
+
+            rUpper.localRotation = Quaternion.Slerp(rUpper.localRotation, new Quaternion(-0.07819f, -0.67610f, 0.03309f, 0.73190f), w);
+            rLower.localRotation = Quaternion.Slerp(rLower.localRotation, new Quaternion(-0.06663f, -0.70573f, 0.02114f, 0.70502f), w);
+            rHand.localRotation  = Quaternion.Slerp(rHand.localRotation,  new Quaternion(-0.01707f, 0.00925f, -0.10131f, 0.99467f), w);
+
+            // Exact finger poses from pose_arms_crossed_base2.blend
+            var qLF = new Quaternion(0f, 0f, 0.70711f, 0.70711f);
+            foreach (var hb in new[] {
+                HumanBodyBones.LeftIndexProximal, HumanBodyBones.LeftIndexIntermediate, HumanBodyBones.LeftIndexDistal,
+                HumanBodyBones.LeftMiddleProximal, HumanBodyBones.LeftMiddleIntermediate, HumanBodyBones.LeftMiddleDistal,
+                HumanBodyBones.LeftRingProximal, HumanBodyBones.LeftRingIntermediate, HumanBodyBones.LeftRingDistal,
+                HumanBodyBones.LeftLittleProximal, HumanBodyBones.LeftLittleIntermediate, HumanBodyBones.LeftLittleDistal
+            }) SetBone(hb, qLF);
+            var qLT = new Quaternion(-0.06098f, -0.20150f, -0.26955f, 0.93969f);
+            SetBone(HumanBodyBones.LeftThumbProximal, qLT);
+            SetBone(HumanBodyBones.LeftThumbIntermediate, qLT);
+            SetBone(HumanBodyBones.LeftThumbDistal, qLT);
+
+            var qR1 = new Quaternion(0f, 0f, -0.37346f, 0.92764f);
+            var qR2 = new Quaternion(0f, 0f, -0.21156f, 0.97737f);
+            var qR3 = new Quaternion(0f, 0f, -0.29449f, 0.95565f);
+            var qRR = new Quaternion(0f, 0f, -0.43677f, 0.89957f);
+            SetBone(HumanBodyBones.RightIndexProximal, qR1); SetBone(HumanBodyBones.RightIndexIntermediate, qR2); SetBone(HumanBodyBones.RightIndexDistal, qR3);
+            SetBone(HumanBodyBones.RightMiddleProximal, qR1); SetBone(HumanBodyBones.RightMiddleIntermediate, qR2); SetBone(HumanBodyBones.RightMiddleDistal, qR3);
+            SetBone(HumanBodyBones.RightRingProximal, qR1); SetBone(HumanBodyBones.RightRingIntermediate, qRR); SetBone(HumanBodyBones.RightRingDistal, qRR);
+            SetBone(HumanBodyBones.RightLittleProximal, qR1); SetBone(HumanBodyBones.RightLittleIntermediate, qRR); SetBone(HumanBodyBones.RightLittleDistal, qRR);
+            SetBone(HumanBodyBones.RightThumbProximal, new Quaternion(0.03148f, 0.05587f, 0.26242f, 0.96282f));
+            SetBone(HumanBodyBones.RightThumbIntermediate, new Quaternion(0.08896f, 0.15165f, -0.06139f, 0.98251f));
+            SetBone(HumanBodyBones.RightThumbDistal, new Quaternion(0.11574f, 0.19730f, -0.07987f, 0.97020f));
         }
 
         private void ApplyHusbandoState(bool shouldBeMale)
@@ -2555,7 +3506,8 @@ namespace DandadanMatePlugin
                     return;
                 }
 
-                // Locate baked AO map for this model
+                // Locate baked AO map for this model (skip TurboGranny_Cat — her bright hand-painted texture stays crisper without Cycles AO)
+                if (mk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0) return;
                 string aoPath = Path.Combine(cfgCompassRoot, "vrm_output", "ao_maps", mk + "_ao.png");
                 if (!File.Exists(aoPath))
                 {
@@ -2599,9 +3551,9 @@ namespace DandadanMatePlugin
                     {
                         var m = mats[i];
                         if (m == null || !m.HasProperty("_MainTex")) continue;
-                        // Skip eyes/mouth/blink materials so facial expressions stay 100% crisp
+                        // Skip eyes/mouth/blink/glasses/backpack materials so they stay 100% crisp
                         string mn = m.name.ToLowerInvariant();
-                        if (mn.Contains("eye") || mn.Contains("mouth") || mn.Contains("blink") || mn.Contains("glass")) continue;
+                        if (mn.Contains("eye") || mn.Contains("mouth") || mn.Contains("blink") || mn.Contains("glass") || mn.Contains("tgbackpack")) continue;
 
                         if (!origMatMainTex.TryGetValue(m, out Texture2D baseTex) || baseTex == null)
                         {
@@ -3265,7 +4217,7 @@ namespace DandadanMatePlugin
             {
                 if (cfgPerSitYOffsets.TryGetValue($"{mk}__{sitClipKey}", out float catVal))
                     return catVal + bias;
-                return 0.08f + bias;
+                return bias;
             }
             // 2. Exact resolution + base pose
             if (cfgPerSitYOffsets.TryGetValue($"{res}__{sitClipKey}", out float resBaseVal))
@@ -3637,7 +4589,7 @@ namespace DandadanMatePlugin
         private static readonly int[] OkarunMouth = { 0, 10, 2, 3, 4, 0, 9, 2, 8, 10, 9, 0, 3, 4, 7, 0 };
         private static readonly int[] TurboEyes   = { 0, 1, 2, 3, 3, 5, 2, 6, 6, 2, 2, 2, 0, 2, 6, 3 };
         private static readonly int[] TurboMouth  = { 0, 1, 2, 3, 4, 0, 2, 2, 4, 1, 2, 0, 3, 4, 3, 0 };
-        private static readonly int[] CatEyes     = { 0, 4, 2, 3, 5, 5, 2, 7, 7, 2, 2, 1, 0, 1, 0, 0 };
+        private static readonly int[] CatEyes     = { 0, 4, 6, 4, 5, 5, 6, 7, 7, 6, 4, 0, 0, 4, 0, 0 };
         private static readonly int[] CatMouth    = { 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0 };
 
         private static int[] FaceMap(string mn, bool mouth, out int max)
@@ -3654,8 +4606,239 @@ namespace DandadanMatePlugin
         private int faceMatsAvatarId = 0;
         private float faceMatsNext = 0f;
 
+        private readonly Vector3[] _radialCorners = new Vector3[4];
+
+        // CircleSelector.Update also uses zRotation for hit testing. Disable
+        // its X/Y tilt at the source, then clamp the actual Background image
+        // after MenuActions has followed the avatar bone for this frame.
+        private void FixRadialMenuClampAndRotation()
+        {
+            if (_cachedMenuActions == null) _cachedMenuActions = FindFirstObjectByType<MenuActions>();
+            if (_cachedMenuActions == null) return;
+            var obj = _cachedMenuActions.radialMenuObject;
+            if (!obj || !obj.activeInHierarchy) return;
+            var wheel = obj.GetComponent<Xamin.CircleSelector>();
+            if (!wheel) return;
+            wheel.tiltTowardsMouse = false;
+            var root = (RectTransform)obj.transform;
+            if (root.localScale.x < .001f) return;
+            root.localRotation = Quaternion.AngleAxis(wheel.zRotation, Vector3.forward);
+            var bg = root.Find("Background") as RectTransform;
+            var canvas = root.GetComponentInParent<Canvas>();
+            var cam = canvas && canvas.renderMode != RenderMode.ScreenSpaceOverlay
+                ? (canvas.worldCamera ?? Camera.main) : null;
+            float left = 0, right = Screen.width, bottom = 0, top = Screen.height;
+            var hwnd = GetUnityHwnd();
+            if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr) &&
+                GetCurrentMonitorInfoEx(out _, out RECT work, out _))
+            {
+                float sx = Screen.width / Mathf.Max(1f, wr.Right - wr.Left);
+                float sy = Screen.height / Mathf.Max(1f, wr.Bottom - wr.Top);
+                left = Mathf.Max(left, (work.Left - wr.Left) * sx);
+                right = Mathf.Min(right, (work.Right - wr.Left) * sx);
+                bottom = Mathf.Max(bottom, (wr.Bottom - work.Bottom) * sy);
+                top = Mathf.Min(top, (wr.Bottom - work.Top) * sy);
+            }
+            if (right-left <= 28f || top-bottom <= 28f) return;
+            (bg ? bg : root).GetWorldCorners(_radialCorners);
+            Vector2 lo = Vector2.one * float.MaxValue, hi = Vector2.one * float.MinValue;
+            foreach (var p in _radialCorners)
+            {
+                var screen = RectTransformUtility.WorldToScreenPoint(cam, p);
+                lo = Vector2.Min(lo, screen);
+                hi = Vector2.Max(hi, screen);
+            }
+            Vector2 center = (lo + hi) * .5f;
+            Vector2 size = hi - lo;
+            float fit = Mathf.Min(1f, (right-left-28f)/Mathf.Max(size.x,1f), (top-bottom-28f)/Mathf.Max(size.y,1f));
+            if (fit < 1f) root.localScale *= fit;
+            Vector2 half = size * (.5f * fit);
+            Vector2 dest = new Vector2(Mathf.Clamp(center.x, left+14f+half.x, right-14f-half.x),
+                                       Mathf.Clamp(center.y, bottom+14f+half.y, top-14f-half.y));
+            var parent = root.parent as RectTransform;
+            if (parent && RectTransformUtility.ScreenPointToWorldPointInRectangle(parent, center, cam, out var from) &&
+                RectTransformUtility.ScreenPointToWorldPointInRectangle(parent, dest, cam, out var to))
+                root.position += to - from;
+        }
+
         // Runs last each frame: whatever moved the face (animation, blended expressions, manual pick),
         // it ends on one whole row that really has a face drawn on it, never between rows or on blank skin.
+        private float tgBackpackBlinkWait = 1.9f;
+        private float tgBackpackBlinkHold = 0f;
+        private int tgBackpackLastRow = -1;
+
+        // Independent eye blink for the Turbo Granny backpack cat (offset from Okarun's own blink cycle)
+        private void UpdateTurboGrannyBackpackBlink(GameObject av)
+        {
+            if (av == null || !cfgTurboGrannyBackpack || avatarHidden || hiddenByFullscreen) return;
+            if (tgBackpackBlinkHold > 0f)
+            {
+                tgBackpackBlinkHold -= Time.deltaTime;
+                if (tgBackpackBlinkHold <= 0f)
+                {
+                    tgBackpackBlinkHold = 0f;
+                    tgBackpackBlinkWait = UnityEngine.Random.Range(2.4f, 5.4f);
+                }
+            }
+            else
+            {
+                tgBackpackBlinkWait -= Time.deltaTime;
+                if (tgBackpackBlinkWait <= 0f)
+                    tgBackpackBlinkHold = 0.065f; // crisp 65ms cat blink
+            }
+
+            int wantRow = (tgBackpackBlinkHold > 0f) ? 2 : 0; // row 2 = closed eyes on 16-row atlas
+            if (wantRow == tgBackpackLastRow) return;
+            tgBackpackLastRow = wantRow;
+            float offY = -wantRow / 16f;
+
+            foreach (var r in av.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null) continue;
+                var mats = r.sharedMaterials;
+                if (mats == null) continue;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    var m = mats[i];
+                    if (m == null) continue;
+                    string mn = m.name.ToLowerInvariant();
+                    if (!mn.Contains("tgbackpack") || !mn.Contains("face_eyes")) continue;
+                    if (m.HasProperty("_MainTex_ST")) m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, offY));
+                    if (m.HasProperty("_ShadeTexture_ST")) m.SetVector("_ShadeTexture_ST", new Vector4(1f, 1f, 0f, offY));
+                    if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", new Vector2(0f, offY));
+                    if (m.HasProperty("_ShadeTexture")) m.SetTextureOffset("_ShadeTexture", new Vector2(0f, offY));
+                }
+            }
+        }
+
+        private GameObject _tgGravAvatar = null;
+        private Transform _tgCat3 = null, _tgCat4 = null, _tgCat5 = null;
+
+        // Apply gentle gravity to the Turbo Granny backpack's torso (cat_3) and legs (cat_4)
+        // so she hangs naturally downward instead of diagonally planking when Okarun hunches/leans!
+        private void ApplyTurboGrannyBackpackGravity(GameObject av)
+        {
+            if (av == null || !cfgTurboGrannyBackpack || avatarHidden || hiddenByFullscreen) return;
+            if (movementKind != "turbo") return;
+
+            if (av != _tgGravAvatar)
+            {
+                _tgGravAvatar = av;
+                _tgCat3 = _tgCat4 = _tgCat5 = null;
+                foreach (var t in av.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t.name == "cat_3") _tgCat3 = t;
+                    else if (t.name == "cat_4") _tgCat4 = t;
+                    else if (t.name == "cat_5") _tgCat5 = t;
+                }
+            }
+
+            if (_tgCat3 != null && _tgCat4 != null)
+            {
+                Vector3 curDir = (_tgCat4.position - _tgCat3.position);
+                if (curDir.sqrMagnitude > 1e-6f)
+                {
+                    Quaternion toDown = Quaternion.FromToRotation(curDir.normalized, Vector3.down);
+                    _tgCat3.rotation = Quaternion.Slerp(_tgCat3.rotation, toDown * _tgCat3.rotation, 0.55f);
+                }
+            }
+            if (_tgCat4 != null && _tgCat5 != null)
+            {
+                Vector3 curDir = (_tgCat5.position - _tgCat4.position);
+                if (curDir.sqrMagnitude > 1e-6f)
+                {
+                    Quaternion toDown = Quaternion.FromToRotation(curDir.normalized, Vector3.down);
+                    _tgCat4.rotation = Quaternion.Slerp(_tgCat4.rotation, toDown * _tgCat4.rotation, 0.85f);
+                }
+            }
+        }
+
+        private float catExprWait = 3.0f;
+        private float catExprHold = 0f;
+        private int catExprEye = 0;
+        private int catExprMouth = 0;
+
+        // Ambient mouth & eye expressions for standalone TurboGranny_Cat (8 eye rows & 5 mouth rows)
+        private float nextCatBlink, catBlinkEnd;
+        private Material catEyeMaterial, catMouthMaterial;
+        private Vector2 catEyeOffset, catMouthOffset;
+        private SkinnedMeshRenderer catBlinkOverlay;
+
+        private void OnDestroy() => Camera.onPreCull -= ApplyCatFaceBeforeRender;
+
+        // UniVRM can reapply the neutral material bindings after LateUpdate.
+        // Commit the final atlas frame just before the camera consumes it for ALL characters (Momo, Okarun, Turbo Granny).
+        private void ApplyCatFaceBeforeRender(Camera camera)
+        {
+            if (camera != Camera.main) return;
+            if (movementKind == "cat" && catBlinkOverlay) catBlinkOverlay.enabled = false;
+            if (movementKind != "cat" && !voiceExprActive && !fallAnimRunning && manualEyeRow < 0 && manualMouthRow < 0) return;
+            void SetOffset(Material mat, Vector2 offset)
+            {
+                if (!mat) return;
+                if (mat.HasProperty("_MainTex_ST")) mat.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, offset.y));
+                if (mat.HasProperty("_ShadeTexture_ST")) mat.SetVector("_ShadeTexture_ST", new Vector4(1f, 1f, 0f, offset.y));
+                mat.SetTextureOffset("_MainTex", offset);
+                if (mat.HasProperty("_ShadeTexture")) mat.SetTextureOffset("_ShadeTexture", offset);
+            }
+            SetOffset(catEyeMaterial, catEyeOffset);
+            SetOffset(catMouthMaterial, catMouthOffset);
+        }
+
+        private void UpdateCatAmbientExpressions(GameObject av)
+        {
+            if (av == null || movementKind != "cat" || avatarHidden || hiddenByFullscreen) return;
+            if (manualEyeRow >= 0 || manualMouthRow >= 0) return;
+
+            float now = Time.unscaledTime;
+            if (now >= nextCatBlink)
+            {
+                catBlinkEnd = now + .065f;
+                nextCatBlink = now + UnityEngine.Random.Range(2.4f, 5.2f);
+            }
+            bool blink = now < catBlinkEnd;
+            if (_catIsDragging)
+            {
+                float chatter = Mathf.Sin(now * 25f + 1.3f * Mathf.Sin(now * 5f));
+                int grabEye = (_catGrabVariant == 1) ? 7 : 3; // Variant 0 = Eye 3 (> <), Variant 1 = Eye 7 (furious fight)
+                SetFaceAtlasRows(av, blink ? 2 : grabEye, chatter > -.2f ? 1 : 3, false);
+                return;
+            }
+
+            if (voiceExprActive)
+            {
+                if (blink) SetFaceAtlasRows(av, 2, -1, false);
+                return;
+            }
+            if (catExprHold > 0f)
+            {
+                catExprHold -= Time.deltaTime;
+                if (catExprHold <= 0f)
+                {
+                    catExprHold = 0f;
+                    catExprEye = 0;
+                    catExprMouth = 0;
+                    catExprWait = UnityEngine.Random.Range(2.0f, 4.2f);
+                }
+            }
+            else
+            {
+                catExprWait -= Time.deltaTime;
+                if (catExprWait <= 0f)
+                {
+                    // Atlas rows 1-3 close the eyes. Reserve 2 for brief blinks.
+                    int[][] presets = {
+                        new[] { 0, 1 }, new[] { 6, 1 }, new[] { 5, 0 }, new[] { 4, 1 }
+                    };
+                    var pick = presets[UnityEngine.Random.Range(0, presets.Length)];
+                    catExprEye = pick[0];
+                    catExprMouth = pick[1];
+                    catExprHold = UnityEngine.Random.Range(1.8f, 3.0f);
+                }
+            }
+            SetFaceAtlasRows(av, blink ? 2 : catExprEye, catExprMouth, false);
+        }
+
         private void KeepFaceOnDrawnRows(GameObject av)
         {
             if (av == null) return;
@@ -3708,19 +4891,23 @@ namespace DandadanMatePlugin
                     var m = mats[i];
                     if (m == null) continue;
                     string mn = m.name.ToLowerInvariant();
-                    if (mn.Contains("face_eyes") && !mn.Contains("closed") && eyeRow >= 0)
+                    if (mn.Contains("face_eyes") && !mn.Contains("closed") && !mn.Contains("tgbackpack") && eyeRow >= 0)
                     {
                         var map = momoRows ? FaceMap(mn, false, out _) : null;
                         float offY = -(map != null ? map[eyeRow] : eyeRow) / 16f;
+                        catEyeMaterial = m;
+                        catEyeOffset = new Vector2(0f, offY);
                         if (m.HasProperty("_MainTex_ST")) m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, offY));
                         if (m.HasProperty("_ShadeTexture_ST")) m.SetVector("_ShadeTexture_ST", new Vector4(1f, 1f, 0f, offY));
                         if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", new Vector2(0f, offY));
                         if (m.HasProperty("_ShadeTexture")) m.SetTextureOffset("_ShadeTexture", new Vector2(0f, offY));
                     }
-                    else if (mn.Contains("face_mouth") && mouthRow >= 0)
+                    else if (mn.Contains("face_mouth") && !mn.Contains("tgbackpack") && mouthRow >= 0)
                     {
                         var map = momoRows ? FaceMap(mn, true, out _) : null;
                         float offY = -(map != null ? map[mouthRow] : mouthRow) / 16f;
+                        catMouthMaterial = m;
+                        catMouthOffset = new Vector2(0f, offY);
                         if (m.HasProperty("_MainTex_ST")) m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, offY));
                         if (m.HasProperty("_ShadeTexture_ST")) m.SetVector("_ShadeTexture_ST", new Vector4(1f, 1f, 0f, offY));
                         if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", new Vector2(0f, offY));
@@ -4061,7 +5248,7 @@ namespace DandadanMatePlugin
         {
             if (!string.IsNullOrEmpty(modelKey))
             {
-                if (modelKey.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0) return 0.24f;
+                if (modelKey.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0) return 0.145f;
                 if (modelKey.IndexOf("Okarun_Turbo", StringComparison.OrdinalIgnoreCase) >= 0) return 1.030f;
                 if (modelKey.IndexOf("Okarun", StringComparison.OrdinalIgnoreCase) >= 0) return 0.795f;
             }
@@ -4137,7 +5324,8 @@ namespace DandadanMatePlugin
                 else if (rf != null) footWorld = rf.position;
             }
             float sc = Mathf.Max(0.2f, av.transform.lossyScale.y);
-            footWorld.y -= 0.04f * sc;
+            if (movementKind == "cat") footWorld = av.transform.position;
+            else footWorld.y -= 0.04f * sc;
             Vector3 sp = cam.WorldToScreenPoint(footWorld);
             if (sp.z <= 0.01f) return float.NaN;
             float fromTop = (cam.pixelHeight - sp.y) * ((float)winH / Mathf.Max(1, cam.pixelHeight));
@@ -4410,22 +5598,26 @@ namespace DandadanMatePlugin
                 var mUpdateWin = typeof(AvatarWindowHandler).GetMethod("UpdateCachedWindows", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                 mUpdateWin?.Invoke(wh, null);
 
-                // Resolve & play the exact saved sitting pose
+                // Resolve & play the exact saved sitting pose (remap feminine PET_SIT_01..05 to sit1 for male characters)
+                string startupKind = ModelKind(GetCurrentAvatarObject());
+                bool isMaleStartup = (startupKind != null && startupKind != "momo");
                 string resolvedClipName = sitClipName;
-                if (!string.IsNullOrEmpty(sitClipName))
+                if (startupKind == "cat" || (isMaleStartup && IsFeminineSitClip(resolvedClipName)))
+                    resolvedClipName = "sit1";
+                if (!string.IsNullOrEmpty(resolvedClipName))
                 {
                     RefreshMateAnimClips(anim);
-                    var sitClip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, sitClipName, StringComparison.OrdinalIgnoreCase))
-                               ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf(sitClipName, StringComparison.OrdinalIgnoreCase) >= 0)
-                               ?? cachedMateClips.FirstOrDefault(c => c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
+                    var sitClip = cachedMateClips.FirstOrDefault(c => IsPlainSit(resolvedClipName) ? IsPlainSit(c.name) : string.Equals(c.name, resolvedClipName, StringComparison.OrdinalIgnoreCase))
+                               ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf(resolvedClipName, StringComparison.OrdinalIgnoreCase) >= 0)
+                               ?? cachedMateClips.FirstOrDefault(c => isMaleStartup ? IsPlainSit(c.name) : c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
                                ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf("PET_SIT", StringComparison.OrdinalIgnoreCase) >= 0);
                     if (sitClip != null)
                     {
                         PlayClipOnMain(sitClip, null, true);
-                        resolvedClipName = sitClip.name;
+                        resolvedClipName = IsPlainSit(sitClip.name) ? "sit1" : sitClip.name;
                     }
                 }
-                activeSitClipKey = !string.IsNullOrEmpty(resolvedClipName) ? resolvedClipName : "PET_SIT_01";
+                activeSitClipKey = !string.IsNullOrEmpty(resolvedClipName) ? resolvedClipName : (isMaleStartup ? "sit1" : "PET_SIT_01");
 
                 anim.SetBool("isWindowSit", true);
                 anim.SetBool("isTaskbarSit", true);
@@ -4455,7 +5647,7 @@ namespace DandadanMatePlugin
 
                 SetField(wh, "boundsMinSnapLocal", boundsMin);
                 SetField(wh, "boundsSizeSnapLocal", boundsSize);
-                SetField(wh, "seatLocalAtSnap", new Vector3(-0.08f, canonicalSeatY, -0.13f));
+                SetField(wh, "seatLocalAtSnap", movementKind == "cat" ? new Vector3(0f, canonicalSeatY, .054f) : new Vector3(-.08f, canonicalSeatY, -.13f));
                 SetField(wh, "seatNormY", seatNormY);
                 SetField(wh, "seatCalibrated", true);
                 SetField(wh, "_postSettleRecalib", false);
@@ -4804,7 +5996,7 @@ namespace DandadanMatePlugin
                     using (var importer = new VRMImporterContext(vrmData))
                     {
                         tandemInstance = await importer.LoadAsync(new ImmediateCaller());
-                        HideSpareMaskParts(tandemInstance.Root);
+                        ApplyTurboOkarunAccessories(tandemInstance.Root);
                         tandemInstance.ShowMeshes();
                     }
                     tandemCompassRunner.ResetCache();
@@ -4917,12 +6109,32 @@ namespace DandadanMatePlugin
 
         private static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
-        // Turbo Okarun's file holds two masks: the full one and a one-sided spare the game keeps shrunk to nothing.
-        // The model converter dropped that shrink, so his right side wore both and looked bigger.
-        private static void HideSpareMaskParts(GameObject root)
+        // Turbo Okarun's rig has three mutually-exclusive face-accessory roots:
+        //   Mask_all_1 (full teeth mask), Mask_half_1 (half mask), Glasses_MaskOff (glasses only, mask off)
+        // plus MaskCollar_* (high mask-collar spikes) and cat_1 (Turbo Granny cat backpack on all 3 Turbo outfits).
+        private void ApplyTurboOkarunAccessories(GameObject root)
         {
+            if (root == null) return;
             foreach (var t in root.GetComponentsInChildren<Transform>(true))
-                if (t.name == "Mask_half_1" || t.name == "Glasses_MaskOff") t.localScale = Vector3.zero;
+            {
+                if (t.name == "Mask_all_1")
+                    t.localScale = (cfgTurboMaskMode == 0) ? Vector3.one : Vector3.zero;
+                else if (t.name == "Mask_half_1")
+                    t.localScale = (cfgTurboMaskMode == 1) ? Vector3.one : Vector3.zero;
+                else if (t.name == "Glasses_MaskOff")
+                    t.localScale = (cfgTurboMaskMode == 2) ? Vector3.one : Vector3.zero;
+                else if (t.name == "MaskCollar_C1" || t.name == "MaskCollar_L1" || t.name == "MaskCollar_R1")
+                    t.localScale = (cfgTurboMaskMode == 2) ? Vector3.zero : Vector3.one;
+                else if (t.name == "cat_1")
+                    t.localScale = cfgTurboGrannyBackpack ? Vector3.one : Vector3.zero;
+            }
+        }
+
+        private void ApplyTurboOkarunAccessoriesToAll()
+        {
+            var curr = GetCurrentAvatarObject();
+            if (curr != null) ApplyTurboOkarunAccessories(curr);
+            if (tandemInstance != null && tandemInstance.Root != null) ApplyTurboOkarunAccessories(tandemInstance.Root);
         }
 
         private void HandleAvatarSwapped(GameObject currAvatar)
@@ -4931,7 +6143,7 @@ namespace DandadanMatePlugin
             lastTrackedAvatar = currAvatar;
             StopMainCustomAnim();
             mainCompassRunner.ResetCache();
-            HideSpareMaskParts(currAvatar);
+            ApplyTurboOkarunAccessories(currAvatar);
             string charKey = GetActiveCharacterKey();
             compassAnimCharOkarun = (charKey == "okarun" || charKey == "turbo");
             ApplyShadowSettings();
@@ -5125,7 +6337,7 @@ namespace DandadanMatePlugin
                     var uniquePool = srcPool.Where(c =>
                         !ActiveExcludedAnims.Contains(c.Name) &&
                         c.Name.IndexOf("idle", StringComparison.OrdinalIgnoreCase) < 0 &&
-                        c.Name.IndexOf("herogacha00_loop", StringComparison.OrdinalIgnoreCase) < 0).ToList();
+                        c.Name.IndexOf("_loop", StringComparison.OrdinalIgnoreCase) < 0).ToList();
                     if (uniquePool.Count > 1 && !string.IsNullOrEmpty(lastPoolAnimName))
                         uniquePool = uniquePool.Where(c => !string.Equals(c.Name, lastPoolAnimName, StringComparison.OrdinalIgnoreCase)).ToList();
                     if (uniquePool.Count > 0)
@@ -5484,6 +6696,8 @@ namespace DandadanMatePlugin
         private AvatarTaskbarController GetCachedTbCtrl() => _cachedTbCtrl != null ? _cachedTbCtrl : (_cachedTbCtrl = FindFirstObjectByType<AvatarTaskbarController>());
 
         private bool cfgShowStandPulse = true;
+        private int cfgTurboMaskMode = 0; // 0 = Full Mask, 1 = Half Mask, 2 = Mask Off
+        private bool cfgTurboGrannyBackpack = true;
         private bool prevStandDetected = false;
         private bool prevDragForPulse = false;
         private int prevPulseWinX = 0, prevPulseWinY = 0;
@@ -5849,6 +7063,8 @@ namespace DandadanMatePlugin
                 var b = legFixBones[i];
                 if (b == null) continue;
                 Quaternion want = Quaternion.Inverse(legSource[i]) * b.localRotation;
+                // Reject an inverted IK solution even on an unknown movement clip.
+                want = Quaternion.RotateTowards(Quaternion.identity, want, 45f);
                 legFix[i] = first ? want : Quaternion.Slerp(legFix[i], want, k);
                 b.localRotation = legSource[i] * legFix[i];
             }
@@ -6055,6 +7271,54 @@ namespace DandadanMatePlugin
             }
         }
 
+        // Maid dress has twelve radial six-joint strips, unlike the short
+        // three-joint coat. Keep the waist fixed, wrap the front over raised
+        // thighs and flare the sides when a knee moves away from the hips.
+        private readonly List<(Transform[] strip, int side, int sector)> maidSkirt =
+            new List<(Transform[], int, int)>();
+
+        private void DrapeMaidSkirt(Animator anim)
+        {
+            var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            var left = anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+            var right = anim.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+            var lk = anim.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+            var rk = anim.GetBoneTransform(HumanBodyBones.RightLowerLeg);
+            if (!hips || !left || !right || !lk || !rk) return;
+            Vector3 l = hips.InverseTransformDirection(lk.position - left.position).normalized;
+            Vector3 r = hips.InverseTransformDirection(rk.position - right.position).normalized;
+            float Pitch(Vector3 v) => Mathf.Clamp(Mathf.Atan2(v.z, -v.y) * 57.2957795f, -95f, 110f);
+            float lp = Pitch(l), rp = Pitch(r);
+            foreach (var (strip, side, sector) in maidSkirt)
+            {
+                bool front = sector < 3;
+                float near = side < 0 ? lp : rp, far = side < 0 ? rp : lp;
+                var leg = side < 0 ? l : r;
+                var opposite = side < 0 ? r : l;
+                float outward = Mathf.Asin(Mathf.Clamp(leg.x * side, 0f, 1f)) * 57.2957795f;
+                // Follow the higher knee across the center seam when legs cross.
+                float across = Mathf.InverseLerp(.02f, .3f, opposite.x * side);
+                float follow = Mathf.Lerp(.64f, 1f, across);
+                float lift = front ? Mathf.Max(near, far * follow) : Mathf.Max(-near, -far * follow);
+                if (side == 0) lift = front ? Mathf.Max(lp, rp) : -Mathf.Min(lp, rp);
+                float exposure = Mathf.Max(0f, lift - 9f);
+                float sideGain = Mathf.Lerp(.55f, 1f, Mathf.InverseLerp(5f, 22f, outward));
+                float gain = sector == 3 ? 0f : sector == 2 || sector == 4 ? sideGain : 1f;
+                // With a thigh raised above horizontal, the knee can touch
+                // the outside frill. Open that panel a few more degrees.
+                if (sector == 2) gain += .10f * Mathf.InverseLerp(85f, 105f, lift);
+                float angle = exposure * Mathf.Lerp(.54f, .96f, Mathf.InverseLerp(55f, 98f, lift));
+                float bend = Mathf.Min(101f, angle) * gain * (front ? -1f : 1f);
+                float flare = side * Mathf.Min(42f, 4f + Mathf.Max(0f,outward-8f) * .85f)
+                    * (sector == 3 ? 1f : sector == 2 || sector == 4 ? .8f : .35f);
+                for (int i=0; i<strip.Length; i++)
+                {
+                    float weight = i == 0 ? .42f : i == 1 ? .43f : i == 2 ? .15f : 0f;
+                    strip[i].localRotation = Quaternion.Euler(bend * weight, 0f, flare * weight);
+                }
+            }
+        }
+
         private void UpdateCoatLapDrape(GameObject currAvatar, Animator anim)
         {
             if (currAvatar == null || anim == null || !anim.isHuman || avatarHidden || hiddenByFullscreen) return;
@@ -6063,6 +7327,7 @@ namespace DandadanMatePlugin
             {
                 coatCacheAvatarId = id;
                 coatChains.Clear();
+                maidSkirt.Clear();
                 smoothCoatPitchL = 0f;
                 smoothCoatPitchR = 0f;
 
@@ -6095,6 +7360,29 @@ namespace DandadanMatePlugin
                     {
                         coatChains.Add(new CoatChain { j1 = j1, j2 = j2, j3 = j3, scale = s.scale, isLeft = s.isLeft });
                         if (j1 != null) managedRoots.Add(j1);
+                    }
+                }
+
+                if (map.ContainsKey("Skirt_Front6") && map.ContainsKey("Skirt_Back6") &&
+                    (GetActiveModelKey().IndexOf("Momo_Ayase_02", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     GetActiveModelKey().IndexOf("Momo_Outfit_02", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    for (int sector=0; sector<=6; sector++)
+                    {
+                        bool center = sector == 0 || sector == 6;
+                        for (int side=-1; side<=1; side+=2)
+                        {
+                            string prefix = center ? (sector == 0 ? "Skirt_Front" : "Skirt_Back")
+                                : (side < 0 ? "Skirt_Left" : "Skirt_Right") + (char)('A' + sector - 1);
+                            var strip = new Transform[6];
+                            for (int i=0; i<6; i++) map.TryGetValue(prefix+(i+1), out strip[i]);
+                            if (strip.All(t => t != null))
+                            {
+                                maidSkirt.Add((strip,center ? 0 : side,sector));
+                                managedRoots.Add(strip[0]);
+                            }
+                            if (center) break;
+                        }
                     }
                 }
 
@@ -6133,10 +7421,11 @@ namespace DandadanMatePlugin
                         }
                     }
                     catch { }
-                    DandadanBootstrap.Log($"CoatLapDrape: wired {coatChains.Count} chains on {currAvatar.name}");
+                    DandadanBootstrap.Log($"CoatLapDrape: wired {coatChains.Count} coat and {maidSkirt.Count} skirt chains on {currAvatar.name}");
                 }
             }
 
+            if (maidSkirt.Count > 0) DrapeMaidSkirt(anim);
             if (coatChains.Count == 0) return;
 
             var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
@@ -6347,7 +7636,7 @@ namespace DandadanMatePlugin
                 {
                     if (wh != null && GetField(wh, "wasSitting") is bool wsLock && wsLock)
                     {
-                        SetField(wh, "seatLocalAtSnap", new Vector3(-0.08f, canonicalSeatY, -0.13f));
+                        SetField(wh, "seatLocalAtSnap", movementKind == "cat" ? new Vector3(0f, canonicalSeatY, .054f) : new Vector3(-.08f, canonicalSeatY, -.13f));
                         if (GetField(wh, "boundsMinSnapLocal") is Vector3 bMin &&
                             GetField(wh, "boundsSizeSnapLocal") is Vector3 bSize && bSize.y > 0.1f)
                         {
@@ -6503,7 +7792,7 @@ namespace DandadanMatePlugin
             // Clip bottom strip below taskbar top edge when sitting (so body tucks cleanly behind taskbar)
             EnsureFlatOpacityEffect();
             bool isSittingNow = !string.IsNullOrEmpty(activeSitClipKey);
-            bool clipThisPose = isSittingNow && GetSavedSitClip(activeSitClipKey);
+            bool clipThisPose = movementKind != "cat" && isSittingNow && GetSavedSitClip(activeSitClipKey);
             if (flatOpacityEffect != null)
             {
                 float edgePx = clipThisPose ? GetCurrentMonitorTaskbarPixels() : 0f;
@@ -6540,7 +7829,7 @@ namespace DandadanMatePlugin
             // Writes ONLY to the Z-buffer (Blend Zero One, ZWrite On, queue 1990) across [0..surfaceTopPx].
             // Anything in front of quadZ (knees, shins, shoes, hands) renders OVER the taskbar/window;
             // anything behind quadZ (back skirt, hips, back hair) is hidden BEHIND it!
-            bool showDepthQuad = isSittingNow && !mainCompassRunner.Active && !clipThisPose && cfgEnable3DTaskbarDepth && Camera.main != null;
+            bool showDepthQuad = (movementKind != "cat" || _catSitVariant == 2) && isSittingNow && !fallAnimRunning && !mainCompassRunner.Active && !clipThisPose && cfgEnable3DTaskbarDepth && Camera.main != null;
             if (showDepthQuad)
             {
                 if (taskbarDepthQuad == null)
@@ -6586,6 +7875,31 @@ namespace DandadanMatePlugin
                     float depthZ = GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey);
                     // Anchor plane depth at the avatar's center distance from camera + user Depth Z slider
                     float baseDist = Vector3.Dot(currAvatar.transform.position - cam.transform.position, cam.transform.forward);
+                    float catAutoYaw = 0f;
+                    if (movementKind == "cat")
+                    {
+                        var cAnim = currAvatar.GetComponentInChildren<Animator>();
+                        if (cAnim != null && cAnim.isHuman)
+                        {
+                            var cHips = cAnim.GetBoneTransform(HumanBodyBones.Hips);
+                            var cLF = cAnim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                            var cRF = cAnim.GetBoneTransform(HumanBodyBones.RightFoot);
+                            if (cHips != null && cLF != null && cRF != null)
+                            {
+                                float hipsDist = Vector3.Dot(cHips.position - cam.transform.position, cam.transform.forward);
+                                float lfDist = Vector3.Dot(cLF.position - cam.transform.position, cam.transform.forward);
+                                float rfDist = Vector3.Dot(cRF.position - cam.transform.position, cam.transform.forward);
+                                float feetDist = 0.5f * (lfDist + rfDist);
+                                // Angle the depth plane parallel to both feet so the farther (left) foot stays in front while her butt masks cleanly behind
+                                Vector3 footDelta = cLF.position - cRF.position;
+                                float fdx = Vector3.Dot(footDelta, cam.transform.right);
+                                float fdz = Vector3.Dot(footDelta, cam.transform.forward);
+                                if (Mathf.Abs(fdx) > 0.001f)
+                                    catAutoYaw = -Mathf.Atan2(fdz, fdx) * 57.29578f;
+                                baseDist = Mathf.Lerp(feetDist, hipsDist, 0.40f);
+                            }
+                        }
+                    }
                     float planeDist = Mathf.Max(cam.nearClipPlane + 0.05f, baseDist + depthZ);
 
                     Vector3 bl = cam.ScreenToWorldPoint(new Vector3(0f, 0f, planeDist));
@@ -6596,7 +7910,7 @@ namespace DandadanMatePlugin
                     Vector3 center = 0.25f * (bl + tr + br + tl);
                     float widthW = Vector3.Distance(bl, br) * 1.25f;
                     float heightW = Vector3.Distance(bl, tl);
-                    float depthYaw = GetSavedSitBone(cfgPerSitDepthYaw, activeSitClipKey);
+                    float depthYaw = GetSavedSitBone(cfgPerSitDepthYaw, activeSitClipKey) + catAutoYaw;
 
                     if (Mathf.Abs(depthYaw) > 0.1f)
                     {
@@ -6618,12 +7932,10 @@ namespace DandadanMatePlugin
                 taskbarDepthQuad.SetActive(false);
             }
 
-            // Procedural multi-joint coat lap drape for Momo Outfit 2 (smoothly bends Coat_LA..LD & RA..RD across 3 joints)
-            UpdateCoatLapDrape(currAvatar, anim);
-
-            // Crisp blink hold cap (~95ms) so MateEngineX doesn't hold eyes shut too long.
-            // BlinkOverlay only clears the open eyes at >= 0.83, so start counting there or the blink is cancelled before it shows.
-            if (!avatarFrozen)
+            // Crisp blink hold cap so MateEngineX doesn't hold eyes shut too long.
+            // Start timing as soon as the blink overlay becomes visible (>= 0.45) and keep suppressing
+            // across the entire ramp-down (>= 0.10) until MateEngine's own auto-blink resets below 0.10.
+            if (!avatarFrozen && movementKind != "cat")
             {
                 try
                 {
@@ -6632,12 +7944,18 @@ namespace DandadanMatePlugin
                     {
                         var bk = VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Blink);
                         float curBlink = proxy.GetValue(bk);
-                        if (curBlink >= 0.83f)
+                        float maxHold = cfgBlinkMaxHold;
+                        if (curBlink < 0.10f)
                         {
-                            if (!blinkSuppressUntilReset)
+                            blinkHoldTimer = 0f;
+                            blinkSuppressUntilReset = false;
+                        }
+                        else
+                        {
+                            if (!blinkSuppressUntilReset && curBlink >= 0.45f)
                             {
                                 blinkHoldTimer += Time.deltaTime;
-                                if (blinkHoldTimer >= cfgBlinkMaxHold)
+                                if (blinkHoldTimer >= maxHold)
                                     blinkSuppressUntilReset = true;
                             }
                             if (blinkSuppressUntilReset)
@@ -6646,11 +7964,6 @@ namespace DandadanMatePlugin
                                 proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Blink_L), 0f);
                                 proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Blink_R), 0f);
                             }
-                        }
-                        else if (curBlink < 0.15f)
-                        {
-                            blinkHoldTimer = 0f;
-                            blinkSuppressUntilReset = false;
                         }
                     }
                 }
@@ -6699,6 +8012,10 @@ namespace DandadanMatePlugin
                         var b = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
                         if (b != null) b.rotation = Quaternion.AngleAxis(raDeg, axis) * b.rotation;
                     }
+                    // Never latch the standing shins on the first frame of a
+                    // transition. The plain male sit has near-horizontal thighs.
+                    bool lockSeatedKnees = IsPlainSit(activeSitClipKey) &&
+                        (movementKind == "okarun" || movementKind == "turbo");
                     // Per-pose motion locks (stop unnatural head bobbing or foot kicking/twisting on specific sit poses)
                     if (cfgPerSitLockHead.TryGetValue(activeSitClipKey, out bool lockH) && lockH)
                     {
@@ -6719,7 +8036,7 @@ namespace DandadanMatePlugin
                             {
                                 // Keep only clean knee-bend pitch (strip sideways shin twist that rotates the foot 90 deg)
                                 // PET_SIT_06 was tuned with this bend; the live value depends on when the lock catches it (12 to 49 deg)
-                                float bendX = activeSitClipKey == "PET_SIT_06" ? 48.9f : ll.localRotation.eulerAngles.x;
+                                float bendX = lockSeatedKnees ? 85f : activeSitClipKey == "PET_SIT_06" ? 48.9f : ll.localRotation.eulerAngles.x;
                                 lockedLLowerLegRot = Quaternion.Euler(bendX, 0f, 0f);
                             }
                         }
@@ -6743,7 +8060,7 @@ namespace DandadanMatePlugin
                             if (rl != null)
                             {
                                 // Keep only clean knee-bend pitch (strip sideways shin twist that rotates the foot 90 deg)
-                                float bendX = rl.localRotation.eulerAngles.x;
+                                float bendX = lockSeatedKnees ? 85f : rl.localRotation.eulerAngles.x;
                                 lockedRLowerLegRot = Quaternion.Euler(bendX, 0f, 0f);
                             }
                         }
@@ -6764,6 +8081,39 @@ namespace DandadanMatePlugin
                 if (!string.IsNullOrEmpty(lockedLFootPoseKey)) lockedLFootPoseKey = "";
                 if (!string.IsNullOrEmpty(lockedRFootPoseKey)) lockedRFootPoseKey = "";
             }
+
+            // Keep Turbo Okarun's oversized #COMPASS hands scaled down 15% (0.85x) across all 3 Turbo outfits
+            if (anim != null && anim.isHuman)
+            {
+                Vector3 handScale = (movementKind == "turbo") ? new Vector3(0.85f, 0.85f, 0.85f) : Vector3.one;
+                var lhBone = anim.GetBoneTransform(HumanBodyBones.LeftHand);
+                var rhBone = anim.GetBoneTransform(HumanBodyBones.RightHand);
+                if (lhBone != null && (lhBone.localScale - handScale).sqrMagnitude > 1e-5f) lhBone.localScale = handScale;
+                if (rhBone != null && (rhBone.localScale - handScale).sqrMagnitude > 1e-5f) rhBone.localScale = handScale;
+            }
+
+            // Male arm & posture polish (runs AFTER sit bone overrides & activeSitClipKey detection):
+            // 1. Signature brooding hunched posture for Turbo Okarun standing idle.
+            // 2. In sit1, rest hands on knees / lean-back / arms-crossed.
+            // 3. In standing clasped-hand idle, spread arms slightly so left hand rests cleanly over right hand.
+            bool walking = InWalk(anim);
+            if (walking)
+            {
+                footPlantedL = footPlantedR = false;
+                footPlantWeightL = footPlantWeightR = footStanceAge = footIkEase = 0f;
+                hipFix = Vector3.zero;
+                ikDbgValid = false;
+                _turboHunchBlend = _maleSitHandsBlend = 0f;
+                _wasInMaleSit1 = false;
+            }
+            else
+            {
+                ApplyTurboOkarunHunch(currAvatar, anim);
+                ApplyMaleSitHandsOnKnees(currAvatar, anim);
+            }
+            ApplyTurboGrannyBackpackGravity(currAvatar);
+            if (!walking && _maleSitHandsBlend <= 0.01f)
+                SeparateClaspedHands(currAvatar, anim);
 
             // Live on-screen guardrail (STANDING ONLY, every 0.25s when not dragging/sitting):
             // While sitting, AvatarWindowHandler.FollowSnapped() owns the window Y cleanly with zero tug-of-war!
@@ -6819,7 +8169,9 @@ namespace DandadanMatePlugin
             // Apply voice-correlated mouth & eye expressions AFTER VRMBlendShapeProxy.LateUpdate()
             // so VRM's MaterialValueBinding doesn't reset _MainTex_ST back to (1,1,0,0) before rendering!
             UpdateVoiceExpressions(currAvatar);
-            KeepFaceOnDrawnRows(currAvatar);
+
+            UpdateTurboGrannyBackpackBlink(currAvatar);
+            FixRadialMenuClampAndRotation();
 
             // Continuously enforce user Min/Max Scale limits so animation changes or MateEngineX reloads never bypass them
             EnforceAvatarScaleLimits();
@@ -6836,7 +8188,7 @@ namespace DandadanMatePlugin
             }
 
             // Manual Foot pitch adjustment (runs BEFORE Auto Foot Floor IK so FootPitch never tips planted soles into the taskbar!)
-            if (Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag && !cfgAutoFootFloorIK)
+            if (!walking && Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag && !cfgAutoFootFloorIK)
             {
                 try
                 {
@@ -6850,7 +8202,7 @@ namespace DandadanMatePlugin
             }
             // Auto Foot Floor IK (analytical 2-bone planted-foot leg IK + taskbar-aligned floor + sole leveling)
             if (fallAnimRunning) footIkEase = 0f;
-            bool legFixOn = cfgAutoFootFloorIK && anim != null && anim.isHuman;
+            bool legFixOn = !walking && !IsPlainSit(activeSitClipKey) && cfgAutoFootFloorIK && anim != null && anim.isHuman && movementKind != "cat";
             if (legFixOn) BeginLegFix(currAvatar, anim); else legFix = null;
             if (legFixOn && !sittingOrDrag && !fallAnimRunning)
             {
@@ -6955,6 +8307,12 @@ namespace DandadanMatePlugin
                 }
                 catch { }
             }
+            UpdateCrossedIdle(anim, !walking && !sittingOrDrag && string.IsNullOrEmpty(activeSitClipKey));
+            GuardCatLimbs(currAvatar, anim, walking);
+            UpdateCatAmbientExpressions(currAvatar);
+            KeepFaceOnDrawnRows(currAvatar);
+            // Both coats and skirts need the final, corrected thigh positions.
+            UpdateCoatLapDrape(currAvatar, anim);
             UpdatePsychicBigHands(currAvatar); // last: the giant hands grow out of her final arm pose
         }
 
@@ -7523,72 +8881,80 @@ namespace DandadanMatePlugin
             ghostCloneAvatarId = 0;
         }
 
-        // Black stroke: a second copy of each body mesh, drawn before the character and slightly fatter, so only its edge shows.
-        // The copies live outside the avatar so the rim / opacity / AO / ghost loops never see them.
+        // Native VRM/MToon black ink outline directly on each character's opaque materials:
+        // zero duplicate clone meshes, zero solid-black backface pass z-fighting on double-sided collars/hoods/capes,
+        // and crisp ink lines on BOTH outer silhouettes and overlapping limbs/hair/clothing!
         private void UpdateBlackOutline(GameObject currAvatar)
         {
             var partner = tandemInstance != null ? tandemInstance.Root : null;
-            int key = cfgBlackOutline && currAvatar != null ? currAvatar.GetInstanceID() ^ (partner != null ? partner.GetInstanceID() * 31 : 0) : 0;
-            if (key != blackOutlineKey && (key == 0 || !hoverGhostActive)) // the ghost swaps materials, so wait for it to end
+            bool enable = cfgBlackOutline && startupRevealed && !avatarHidden && !hiddenByFullscreen && !hoverGhostActive;
+            float width = Mathf.Clamp(cfgBlackOutlineWidth, 0.05f, 1f);
+
+            // Clean up any legacy outline clones if present
+            if (blackOutlineClones.Count > 0)
             {
-                blackOutlineKey = key;
                 foreach (var go in blackOutlineClones) if (go != null) Destroy(go);
                 foreach (var m in blackOutlineMeshes) if (m != null) Destroy(m);
                 blackOutlineClones.Clear();
                 blackOutlineMeshes.Clear();
-                if (key != 0)
-                {
-                    AddBlackOutline(currAvatar);
-                    if (partner != null) AddBlackOutline(partner);
-                }
             }
-            if (blackOutlineKey == 0) return;
-            blackOutlineMat.SetFloat("_OutlineWidth", Mathf.Clamp(cfgBlackOutlineWidth, 0.05f, 1f));
-            bool show = startupRevealed && !avatarHidden && !hiddenByFullscreen && !hoverGhostActive;
-            foreach (var go in blackOutlineClones) if (go != null && go.activeSelf != show) go.SetActive(show);
+
+            if (currAvatar != null) ApplyNativeMToonOutline(currAvatar, enable, width);
+            if (partner != null) ApplyNativeMToonOutline(partner, enable, width);
         }
 
-        private void AddBlackOutline(GameObject root)
+        private static void ApplyNativeMToonOutline(GameObject root, bool enable, float width)
         {
-            EnsureGhostOutlineMaterials();
-            if (blackOutlineMat == null)
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
             {
-                blackOutlineMat = new Material(ghostWhiteOutlineMat) { hideFlags = HideFlags.HideAndDontSave };
-                foreach (var c in new[] { "_Color", "_ShadeColor", "_EmissionColor", "_OutlineColor" }) blackOutlineMat.SetColor(c, Color.black);
-                blackOutlineMat.SetFloat("_ZWrite", 0f);
-                // Render right after opaque body (2000) with front-culling + depth test so ink lines appear
-                // on BOTH the outer silhouette AND overlapping limbs/hair/clothing!
-                blackOutlineMat.renderQueue = 2001;
-            }
-            foreach (var r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-            {
-                if (r == null || r.sharedMesh == null) continue;
+                if (r == null) continue;
                 string rn = r.gameObject.name.ToLowerInvariant();
-                if (rn.Contains("ghostoutline") || rn.Contains("sitflash") || rn.Contains("blink")) continue;
-                var orig = r.sharedMaterials;
-                var mesh = BuildCleanGhostMesh(r.sharedMesh);
-                if (mesh == r.sharedMesh) mesh = Instantiate(mesh);
-                blackOutlineMeshes.Add(mesh);
-                var mats = new Material[orig.Length];
-                for (int m = 0; m < orig.Length; m++)
+                if (rn.Contains("ghostoutline") || rn.Contains("sitflash") || rn.Contains("blink") || rn.Contains("shadow")) continue;
+                var mats = r.sharedMaterials;
+                if (mats == null) continue;
+                for (int i = 0; i < mats.Length; i++)
                 {
-                    mats[m] = blackOutlineMat;
-                    // No stroke behind see-through lenses or around the eye and mouth decals
-                    if (m < mesh.subMeshCount && orig[m] != null && (orig[m].name.Contains("_Translucent") || orig[m].name.Contains("_Face_")))
-                        mesh.SetTriangles(new List<int>(), m);
+                    var m = mats[i];
+                    if (m == null || !m.HasProperty("_OutlineWidthMode")) continue;
+                    string mn = m.name.ToLowerInvariant();
+                    // Cat face and fur share vertices. Match their lighting before skipping face outlines.
+                    if (mn.Contains("turbogranny_cat"))
+                    {
+                        if (m.HasProperty("_ShadeShift")) m.SetFloat("_ShadeShift", -0.38f);
+                        if (m.HasProperty("_ShadeToony")) m.SetFloat("_ShadeToony", 0.30f);
+                        if (m.HasProperty("_ShadeColor")) m.SetColor("_ShadeColor", new Color(0.93f, 0.92f, 0.95f, 1f));
+                        if (m.HasProperty("_ReceiveShadowRate")) m.SetFloat("_ReceiveShadowRate", 1f);
+                    }
+                    if (mn.Contains("_translucent") || mn.Contains("_dissolve") || mn.Contains("_face_") || mn.Contains("blink"))
+                    {
+                        if (m.GetFloat("_OutlineWidthMode") != 0f)
+                        {
+                            m.SetFloat("_OutlineWidthMode", 0f);
+                            m.SetFloat("_OutlineWidth", 0f);
+                            m.DisableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
+                            m.DisableKeyword("MTOON_OUTLINE_WIDTH_WORLD");
+                        }
+                        continue;
+                    }
+                    if (enable)
+                    {
+                        m.SetFloat("_OutlineWidthMode", 2f); // ScreenCoordinates
+                        m.SetFloat("_OutlineWidth", width);
+                        m.SetFloat("_OutlineColorMode", 0f); // FixedColor
+                        m.SetColor("_OutlineColor", Color.black);
+                        if (m.HasProperty("_OutlineCullMode")) m.SetFloat("_OutlineCullMode", 1f);
+                        m.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
+                        m.EnableKeyword("MTOON_OUTLINE_COLOR_FIXED");
+                        m.DisableKeyword("MTOON_OUTLINE_WIDTH_WORLD");
+                    }
+                    else if (m.GetFloat("_OutlineWidthMode") != 0f)
+                    {
+                        m.SetFloat("_OutlineWidthMode", 0f);
+                        m.SetFloat("_OutlineWidth", 0f);
+                        m.DisableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
+                        m.DisableKeyword("MTOON_OUTLINE_WIDTH_WORLD");
+                    }
                 }
-                var go = new GameObject("DandadanBlackOutline");
-                DontDestroyOnLoad(go);
-                go.SetActive(false);
-                var clone = go.AddComponent<SkinnedMeshRenderer>();
-                clone.sharedMesh = mesh;
-                clone.bones = r.bones;
-                clone.rootBone = r.rootBone;
-                clone.updateWhenOffscreen = true;
-                clone.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                clone.receiveShadows = false;
-                clone.sharedMaterials = mats;
-                blackOutlineClones.Add(go);
             }
         }
 
@@ -8757,12 +10123,69 @@ namespace DandadanMatePlugin
                 DrawModelSwapCard("Okarun TG Outfit 3", "Okarun_Turbo_02.vrm", 132f);
                 GUILayout.EndHorizontal();
 
+                GUILayout.Space(4);
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Turbo Mask:", GUILayout.Width(86));
+                int newMaskMode = cfgTurboMaskMode;
+                if (GUILayout.Toggle(cfgTurboMaskMode == 0, "Full", "Button") && cfgTurboMaskMode != 0) newMaskMode = 0;
+                if (GUILayout.Toggle(cfgTurboMaskMode == 1, "Half", "Button") && cfgTurboMaskMode != 1) newMaskMode = 1;
+                if (GUILayout.Toggle(cfgTurboMaskMode == 2, "Off", "Button") && cfgTurboMaskMode != 2) newMaskMode = 2;
+                if (newMaskMode != cfgTurboMaskMode)
+                {
+                    cfgTurboMaskMode = newMaskMode;
+                    ApplyTurboOkarunAccessoriesToAll();
+                    SaveConfig();
+                }
+                GUILayout.EndHorizontal();
+
+                bool newBackpack = DrawToggle(cfgTurboGrannyBackpack, " Turbo Granny Backpack");
+                if (newBackpack != cfgTurboGrannyBackpack)
+                {
+                    cfgTurboGrannyBackpack = newBackpack;
+                    ApplyTurboOkarunAccessoriesToAll();
+                    SaveConfig();
+                }
+
                 DrawDivider();
                 GUILayout.Label("<color=#FDE68A><b>Turbo Granny</b></color>");
                 GUILayout.BeginHorizontal();
                 string catVrm = Path.Combine(cfgCompassRoot, "vrm_output", "TurboGranny_Cat.vrm");
                 if (File.Exists(catVrm)) DrawModelSwapCard("Turbo Granny", "TurboGranny_Cat.vrm", 132f);
                 GUILayout.EndHorizontal();
+
+                if (movementKind == "cat" && cfgShowDevControls)
+                {
+                    GUILayout.Space(4);
+                    GUILayout.BeginHorizontal();
+                    _catPreviewGrab = DrawToggle(_catPreviewGrab, " Preview Grab Pose");
+                    string grabBtnLabel = (_catGrabVariant == 1) ? "Grab 2: Fight" : "Grab 1: Scruff";
+                    if (GUILayout.Button(grabBtnLabel, GUILayout.Width(104))) { _catGrabVariant = (_catGrabVariant + 1) % 2; _catPreviewGrab = true; }
+                    if (GUILayout.Button("Reset Rot", GUILayout.Width(72)))
+                    {
+                        if (_catGrabVariant == 1) { cfgCatGrab1RotX = DefaultCatGrab1X; cfgCatGrab1RotY = DefaultCatGrab1Y; cfgCatGrab1RotZ = DefaultCatGrab1Z; }
+                        else { cfgCatGrabRotX = DefaultCatGrabX; cfgCatGrabRotY = DefaultCatGrabY; cfgCatGrabRotZ = DefaultCatGrabZ; }
+                        SaveConfig();
+                    }
+                    GUILayout.EndHorizontal();
+                    bool grChg;
+                    if (_catGrabVariant == 1)
+                    {
+                        grChg = DrawSlider("Fight Rot X", ref cfgCatGrab1RotX, -180f, 180f, DefaultCatGrab1X);
+                        grChg |= DrawSlider("Fight Rot Y", ref cfgCatGrab1RotY, -180f, 180f, DefaultCatGrab1Y);
+                        grChg |= DrawSlider("Fight Rot Z", ref cfgCatGrab1RotZ, -180f, 180f, DefaultCatGrab1Z);
+                    }
+                    else
+                    {
+                        grChg = DrawSlider("Scruff Rot X", ref cfgCatGrabRotX, -180f, 180f, DefaultCatGrabX);
+                        grChg |= DrawSlider("Scruff Rot Y", ref cfgCatGrabRotY, -180f, 180f, DefaultCatGrabY);
+                        grChg |= DrawSlider("Scruff Rot Z", ref cfgCatGrabRotZ, -180f, 180f, DefaultCatGrabZ);
+                    }
+                    if (grChg) SaveConfig();
+                }
+                else if (!cfgShowDevControls && _catPreviewGrab)
+                {
+                    _catPreviewGrab = false;
+                }
                 GUILayout.EndVertical();
 
                 GUILayout.Space(6);
@@ -8773,6 +10196,11 @@ namespace DandadanMatePlugin
                 {
                     var rends = currAv.GetComponentsInChildren<Renderer>(true)
                         .Where(r => r != null && (r is SkinnedMeshRenderer || r is MeshRenderer) &&
+                                    r.gameObject.name.IndexOf("BlinkOverlay", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                    r.gameObject.name.IndexOf("DandadanSitFlash", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                    r.gameObject.name.IndexOf("GhostOutline", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                    r.gameObject.name.IndexOf("DandadanBlackOutline", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                    r.gameObject.name.IndexOf("TaskbarDepth", StringComparison.OrdinalIgnoreCase) < 0 &&
                                     r.gameObject.name.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) < 0 &&
                                     r.gameObject.name.IndexOf("particle", StringComparison.OrdinalIgnoreCase) < 0 &&
                                     r.gameObject.name.IndexOf("flare", StringComparison.OrdinalIgnoreCase) < 0 &&

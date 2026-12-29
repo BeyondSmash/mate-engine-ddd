@@ -41,14 +41,16 @@ It cleans up MateEngineX startup and taskbar sitting, adds foot-to-taskbar IK, a
 
 ### Poses, IK & Interactions
 - **Planted-Foot Leg IK:** Keeps standing feet planted flat on top of the taskbar without sliding or clipping into each other, with smooth transitions between animations.
+- **Custom Character Poses & Breathing:** 4 masculine sitting poses + standing crossed-arms idle for Okarun, skirt draping for Momo's maid dress, and custom standing, sitting (crossed-legs lean-back, lounging/laying down, 3/4 upright sit with 3D taskbar masking), and pick-up grab animations (scruff dangle & furious fight punches) for Turbo Granny.
 - **Hover Ghost & Click Passthrough:** White outline silhouette on hover so you can still see what's behind your avatar; middle-click the avatar anytime to toggle click passthrough.
 - **Psychic Giant Hands:** Custom seafoam glass shader for Momo's psychic hands with multiple animated poses (`Auto Cycle`, `Guard Arch`, `Psychic Grab`, `Palm Blast`, `Victory Spread`).
-- **Optional Hover Tweaks:** Toggle to disable MateEngine's default groin-cover hover reaction and cursor head/torso tracking.
+- **UI & Hover Tweaks:** Clamps MateEngine's right-click radial wheel inside the desktop without cursor tilting, plus toggles to disable MateEngine's default groin-cover hover reaction and cursor head/torso tracking.
 
 ### Visuals, Audio & Controls
-- **Lighting & AO:** Disable cast/floor shadows while keeping Ultra AA, plus exposure/contrast/saturation/rim light controls and optional baked crease AO.
-- **`#COMPASS` Animations & Tandem Co-Op:** Play, loop, or auto-cycle `#COMPASS` `.cmusc` animations with matched Japanese voice lines, lip-sync mouth expressions, English speech bubbles, and synced Momo + Okarun co-op animations.
-- **In-App Controls (`Ctrl+Alt+M`) & Rebindable Hotkeys:** 5-tab overlay (**Visuals**, **Models** with clickable outfit thumbnails, **Audio**, **Anims**, **Hotkeys**) plus right-click system tray shortcuts. Every global hotkey can be rebound, cleared, or disabled.
+- **Lighting, Outline & AO:** Disable cast/floor shadows while keeping Ultra AA, optional anime black outline, exposure/contrast/saturation/rim light controls, and baked crease AO.
+- **Character & Accessory Toggles:** Quick-swap between all 10 outfits/characters via clickable thumbnail cards in the **Models** tab, plus live **Turbo Okarun Mask** (`Full` / `Half` / `Off`) and **Turbo Granny Backpack** toggles.
+- **`#COMPASS` Animations & Tandem Co-Op:** 54 animations and poses across Momo, Okarun, and Turbo Granny — play, loop, or auto-cycle `#COMPASS` `.cmusc` animations with matched Japanese voice lines, lip-sync mouth visemes, English speech bubbles, and synced Momo + Okarun co-op animations.
+- **In-App Controls (`Ctrl+Alt+M`) & Rebindable Hotkeys:** 5-tab overlay (**Visuals**, **Models**, **Audio**, **Anims**, **Hotkeys**) plus right-click system tray shortcuts. Every global hotkey can be rebound, cleared, or disabled.
 
 ---
 
