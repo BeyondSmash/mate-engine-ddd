@@ -8,7 +8,9 @@ It cleans up MateEngineX startup and taskbar sitting, adds foot-to-taskbar IK, a
 
 ## Trailer & Screenshots
 
-- **Showcase Trailer:** [`docs/media/trailer.mp4`](docs/media/trailer.mp4)
+https://github.com/user-attachments/assets/e41cf0e0-7f5e-4324-844d-bcb5c55dba61
+
+*(Full 1440p download: [`docs/media/trailer.mp4`](docs/media/trailer.mp4))*
 
 | Taskbar Sitting (Outfit 1) | Voiced `#COMPASS` Anims & Speech Bubbles |
 | :---: | :---: |
@@ -67,14 +69,14 @@ It cleans up MateEngineX startup and taskbar sitting, adds foot-to-taskbar IK, a
 
 > **Note:** No MateEngineX binaries or game files are bundled in this repo. Install MateEngineX from its official source first.
 
-### 1. Install MateEngineX
-1. Download and install **MateEngineX** from [shinyflvre/Mate-Engine Releases](https://github.com/shinyflvre/Mate-Engine/releases) (or Steam).
-2. Open your MateEngine install folder (where `MateEngineX.exe` lives).
+### 1. Install MateEngineX / MateEngine Legacy
+1. Download and extract the free GitHub build (**MateEngineX / MateEngine Legacy 4.0**) from [shinyflvre/Mate-Engine Releases](https://github.com/shinyflvre/Mate-Engine/releases). *(Note: this plugin is built for the free GitHub release, not the rewritten Steam "MateEngine 2".)*
+2. Open your MateEngine install folder (where `MateEngineX.exe` / `MateEngine.exe` lives).
 
 ### 2. Install UnityDoorstop
-1. Download **UnityDoorstop 4.x (x64)** from [NeighTools/UnityDoorstop](https://github.com/NeighTools/UnityDoorstop/releases).
-2. Copy `winhttp.dll` and `doorstop_config.ini` into your `MateEngine` folder next to `MateEngineX.exe`.
-3. Edit `doorstop_config.ini` so `[General]` points to `Mods\DandadanMatePlugin.dll`:
+1. Download **`doorstop_win_release_*.zip`** from [NeighTools/UnityDoorstop Releases](https://github.com/NeighTools/UnityDoorstop/releases).
+2. Open the **`x64`** folder inside the zip and copy **`winhttp.dll`** into your `MateEngine` folder next to `MateEngineX.exe`.
+3. *(If you're extracting `DandadanMateMod_v1.0.0.zip` in Step 3, it already includes a pre-configured `doorstop_config.ini` — you don't need to copy or edit Doorstop's own `.ini`. If building from source instead, copy `doorstop_config.ini` from `x64` and set `target_assembly=Mods\DandadanMatePlugin.dll`:)*
 
 ```ini
 [General]
