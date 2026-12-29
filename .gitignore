@@ -32,9 +32,11 @@ temp*/
 *.cpose
 *.npz
 
-# Keep CSV transcripts and markdown docs
+# Keep CSV transcripts, markdown docs, and README showcase media
 !dandadan_audio/voice_transcripts.csv
 !*.md
+!docs/media/*.png
+!docs/media/*.mp4
 
 tools/AssetStudioModCLI/
 vrm_work/

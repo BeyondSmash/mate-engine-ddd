@@ -110,11 +110,17 @@ namespace DandadanMatePlugin
         [DllImport("user32.dll")]
         private static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        private const int SW_SHOWNOACTIVATE = 4;
+        [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll")]
         private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
         [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
@@ -151,8 +157,10 @@ namespace DandadanMatePlugin
             public uint dwFlags;
         }
 
+        private const int VK_SHIFT = 0x10;
         private const int VK_CONTROL = 0x11;
         private const int VK_MENU = 0x12; // Alt
+        private const int VK_ESCAPE = 0x1B;
         private const int VK_M = 0x4D;
         private const int VK_V = 0x56;
         private const int VK_N = 0x4E;
@@ -160,12 +168,333 @@ namespace DandadanMatePlugin
         private const int VK_F = 0x46;
         private const int VK_A = 0x41;
 
-        private bool prevComboM = false;
-        private bool prevComboH = false;
-        private bool prevComboN = false;
-        private bool prevComboR = false;
-        private bool prevComboF = false;
-        private bool prevComboA = false;
+        private sealed class HotkeyBinding
+        {
+            public readonly string Id;
+            public readonly string Label;
+            public bool Ctrl;
+            public bool Alt;
+            public bool Shift;
+            public int Vk;
+            public readonly bool DefaultCtrl;
+            public readonly bool DefaultAlt;
+            public readonly bool DefaultShift;
+            public readonly int DefaultVk;
+            public bool PrevDown;
+
+            public HotkeyBinding(string id, string label, bool ctrl, bool alt, bool shift, int vk)
+            {
+                Id = id;
+                Label = label;
+                Ctrl = DefaultCtrl = ctrl;
+                Alt = DefaultAlt = alt;
+                Shift = DefaultShift = shift;
+                Vk = DefaultVk = vk;
+            }
+
+            public void ResetToDefault()
+            {
+                Ctrl = DefaultCtrl;
+                Alt = DefaultAlt;
+                Shift = DefaultShift;
+                Vk = DefaultVk;
+            }
+
+            public void Clear()
+            {
+                Ctrl = false;
+                Alt = false;
+                Shift = false;
+                Vk = 0;
+            }
+
+            public bool IsDefault => Ctrl == DefaultCtrl && Alt == DefaultAlt && Shift == DefaultShift && Vk == DefaultVk;
+
+            public string Format()
+            {
+                if (Vk == 0) return "Unbound";
+                var parts = new List<string>(4);
+                if (Ctrl) parts.Add("Ctrl");
+                if (Alt) parts.Add("Alt");
+                if (Shift) parts.Add("Shift");
+                parts.Add(VkToName(Vk));
+                return string.Join("+", parts.ToArray());
+            }
+
+            public string FormatParen() => Vk == 0 ? "" : $" ({Format()})";
+
+            public bool IsPressedNow()
+            {
+                if (Vk == 0) return false;
+                bool ctrl = IsKeyDown(VK_CONTROL);
+                bool alt = IsKeyDown(VK_MENU);
+                bool shift = IsKeyDown(VK_SHIFT);
+                return ctrl == Ctrl && alt == Alt && shift == Shift && IsKeyDown(Vk);
+            }
+
+            public void Parse(string spec)
+            {
+                if (string.IsNullOrWhiteSpace(spec)) { Clear(); return; }
+                string trimmed = spec.Trim();
+                if (trimmed.Equals("Unbound", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Equals("None", StringComparison.OrdinalIgnoreCase))
+                {
+                    Clear();
+                    return;
+                }
+                bool c = false, a = false, s = false;
+                int key = 0;
+                foreach (string raw in trimmed.Split('+'))
+                {
+                    string tok = raw.Trim();
+                    if (tok.Length == 0) continue;
+                    if (tok.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) || tok.Equals("Control", StringComparison.OrdinalIgnoreCase)) c = true;
+                    else if (tok.Equals("Alt", StringComparison.OrdinalIgnoreCase)) a = true;
+                    else if (tok.Equals("Shift", StringComparison.OrdinalIgnoreCase)) s = true;
+                    else
+                    {
+                        int parsed = NameToVk(tok);
+                        if (parsed != 0) key = parsed;
+                    }
+                }
+                if (key != 0)
+                {
+                    Ctrl = c;
+                    Alt = a;
+                    Shift = s;
+                    Vk = key;
+                }
+            }
+        }
+
+        private readonly HotkeyBinding hkMenu = new HotkeyBinding("Menu", "Toggle Controls Panel", true, true, false, VK_M);
+        private readonly HotkeyBinding hkHide = new HotkeyBinding("Hide", "Hide / Show Avatar", true, true, false, VK_V);
+        private readonly HotkeyBinding hkFreeze = new HotkeyBinding("Freeze", "Freeze / Unfreeze Frame", true, true, false, VK_F);
+        private readonly HotkeyBinding hkCycleAnim = new HotkeyBinding("CycleAnim", "Cycle Next Animation", true, true, false, VK_A);
+        private readonly HotkeyBinding hkNextMon = new HotkeyBinding("NextMon", "Move to Next Monitor", true, true, false, VK_N);
+        private readonly HotkeyBinding hkRestart = new HotkeyBinding("Restart", "Restart MateEngine", true, true, false, VK_R);
+        private HotkeyBinding[] _allHotkeys = null;
+        private HotkeyBinding[] GetAllHotkeys() => _allHotkeys ?? (_allHotkeys = new[] { hkMenu, hkHide, hkFreeze, hkCycleAnim, hkNextMon, hkRestart });
+
+        private HotkeyBinding capturingHotkey = null;
+        private readonly HashSet<int> captureHeldAtStart = new HashSet<int>();
+        private string captureNotice = "";
+        private long hotkeySuppressUntilTicks = 0;
+
+        private static readonly int[] BindableVks = new int[]
+        {
+            // A-Z
+            0x41,0x42,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4A,0x4B,0x4C,0x4D,
+            0x4E,0x4F,0x50,0x51,0x52,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5A,
+            // 0-9
+            0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,
+            // F1-F12
+            0x70,0x71,0x72,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7A,0x7B,
+            // Numpad 0-9 & operators
+            0x60,0x61,0x62,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x6A,0x6B,0x6D,0x6E,0x6F,
+            // Navigation & special keys
+            0x20,0x09,0x08,0x13,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2D,0x2E,
+            // OEM punctuation
+            0xBA,0xBB,0xBC,0xBD,0xBE,0xBF,0xC0,0xDB,0xDC,0xDD,0xDE
+        };
+
+        private static bool IsStandaloneSafeVk(int vk)
+        {
+            // F1-F12, Pause, Insert, Home, PgUp, PgDn, End, Delete can be bound without a modifier
+            if (vk >= 0x70 && vk <= 0x7B) return true;
+            return vk == 0x13 || vk == 0x2D || vk == 0x24 || vk == 0x23 || vk == 0x21 || vk == 0x22;
+        }
+
+        private static string VkToName(int vk)
+        {
+            if (vk >= 0x41 && vk <= 0x5A) return ((char)vk).ToString();
+            if (vk >= 0x30 && vk <= 0x39) return ((char)vk).ToString();
+            if (vk >= 0x70 && vk <= 0x7B) return "F" + (vk - 0x6F);
+            if (vk >= 0x60 && vk <= 0x69) return "Num" + (vk - 0x60);
+            switch (vk)
+            {
+                case 0x20: return "Space";
+                case 0x09: return "Tab";
+                case 0x08: return "Backspace";
+                case 0x13: return "Pause";
+                case 0x21: return "PgUp";
+                case 0x22: return "PgDn";
+                case 0x23: return "End";
+                case 0x24: return "Home";
+                case 0x25: return "Left";
+                case 0x26: return "Up";
+                case 0x27: return "Right";
+                case 0x28: return "Down";
+                case 0x2D: return "Insert";
+                case 0x2E: return "Delete";
+                case 0x6A: return "Num*";
+                case 0x6B: return "Num+";
+                case 0x6D: return "Num-";
+                case 0x6E: return "Num.";
+                case 0x6F: return "Num/";
+                case 0xBA: return ";";
+                case 0xBB: return "=";
+                case 0xBC: return ",";
+                case 0xBD: return "-";
+                case 0xBE: return ".";
+                case 0xBF: return "/";
+                case 0xC0: return "`";
+                case 0xDB: return "[";
+                case 0xDC: return "\\";
+                case 0xDD: return "]";
+                case 0xDE: return "'";
+                default: return $"0x{vk:X2}";
+            }
+        }
+
+        private static int NameToVk(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return 0;
+            if (name.Length == 1)
+            {
+                char ch = char.ToUpperInvariant(name[0]);
+                if (ch >= 'A' && ch <= 'Z') return (int)ch;
+                if (ch >= '0' && ch <= '9') return (int)ch;
+                switch (ch)
+                {
+                    case ';': return 0xBA;
+                    case '=': return 0xBB;
+                    case ',': return 0xBC;
+                    case '-': return 0xBD;
+                    case '.': return 0xBE;
+                    case '/': return 0xBF;
+                    case '`': return 0xC0;
+                    case '[': return 0xDB;
+                    case '\\': return 0xDC;
+                    case ']': return 0xDD;
+                    case '\'': return 0xDE;
+                }
+            }
+            if ((name[0] == 'F' || name[0] == 'f') && int.TryParse(name.Substring(1), out int fNum) && fNum >= 1 && fNum <= 12)
+                return 0x6F + fNum;
+            if (name.StartsWith("Num", StringComparison.OrdinalIgnoreCase) && name.Length == 4)
+            {
+                char nch = name[3];
+                if (nch >= '0' && nch <= '9') return 0x60 + (nch - '0');
+                if (nch == '*') return 0x6A;
+                if (nch == '+') return 0x6B;
+                if (nch == '-') return 0x6D;
+                if (nch == '.') return 0x6E;
+                if (nch == '/') return 0x6F;
+            }
+            if (name.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(name.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int hexVk))
+                return hexVk;
+            switch (name.ToLowerInvariant())
+            {
+                case "space": return 0x20;
+                case "tab": return 0x09;
+                case "backspace": return 0x08;
+                case "pause": return 0x13;
+                case "pgup": case "pageup": return 0x21;
+                case "pgdn": case "pagedown": return 0x22;
+                case "end": return 0x23;
+                case "home": return 0x24;
+                case "left": return 0x25;
+                case "up": return 0x26;
+                case "right": return 0x27;
+                case "down": return 0x28;
+                case "ins": case "insert": return 0x2D;
+                case "del": case "delete": return 0x2E;
+                default: return 0;
+            }
+        }
+
+        private void BeginHotkeyCapture(HotkeyBinding target)
+        {
+            if (capturingHotkey == target)
+            {
+                capturingHotkey = null;
+                captureNotice = "";
+                statusMessage = "Hotkey rebind cancelled";
+                return;
+            }
+            capturingHotkey = target;
+            captureNotice = "";
+            captureHeldAtStart.Clear();
+            foreach (int vk in BindableVks)
+            {
+                if (IsKeyDown(vk)) captureHeldAtStart.Add(vk);
+            }
+            if (IsKeyDown(VK_ESCAPE)) captureHeldAtStart.Add(VK_ESCAPE);
+            statusMessage = $"Press new shortcut for '{target.Label}' (Esc to cancel)...";
+        }
+
+        private void PollHotkeyCapture()
+        {
+            if (capturingHotkey == null) return;
+            if (!showWindow || activeTab != 3)
+            {
+                capturingHotkey = null;
+                captureNotice = "";
+                return;
+            }
+
+            // Clear any keys from captureHeldAtStart once released
+            if (captureHeldAtStart.Count > 0)
+            {
+                var toRemove = new List<int>();
+                foreach (int vk in captureHeldAtStart)
+                    if (!IsKeyDown(vk)) toRemove.Add(vk);
+                foreach (int vk in toRemove) captureHeldAtStart.Remove(vk);
+            }
+
+            if (IsKeyDown(VK_ESCAPE) && !captureHeldAtStart.Contains(VK_ESCAPE))
+            {
+                capturingHotkey = null;
+                captureNotice = "";
+                hotkeySuppressUntilTicks = DateTime.UtcNow.Ticks + TimeSpan.FromMilliseconds(250).Ticks;
+                statusMessage = "Hotkey rebind cancelled";
+                return;
+            }
+
+            foreach (int vk in BindableVks)
+            {
+                if (!IsKeyDown(vk) || captureHeldAtStart.Contains(vk)) continue;
+
+                bool ctrl = IsKeyDown(VK_CONTROL);
+                bool alt = IsKeyDown(VK_MENU);
+                bool shift = IsKeyDown(VK_SHIFT);
+                if (!ctrl && !alt && !shift && !IsStandaloneSafeVk(vk))
+                {
+                    captureNotice = $"Hold Ctrl, Alt, or Shift with '{VkToName(vk)}' (or use F1-F12 / Insert / Home / End)";
+                    captureHeldAtStart.Add(vk);
+                    return;
+                }
+
+                // Clear duplicate binding if another action used this exact combo
+                string clearedOther = null;
+                foreach (var other in GetAllHotkeys())
+                {
+                    if (other != capturingHotkey && other.Vk == vk && other.Ctrl == ctrl && other.Alt == alt && other.Shift == shift)
+                    {
+                        other.Clear();
+                        clearedOther = other.Label;
+                    }
+                }
+
+                capturingHotkey.Ctrl = ctrl;
+                capturingHotkey.Alt = alt;
+                capturingHotkey.Shift = shift;
+                capturingHotkey.Vk = vk;
+                capturingHotkey.PrevDown = true;
+                string boundText = capturingHotkey.Format();
+                string boundLabel = capturingHotkey.Label;
+                capturingHotkey = null;
+                captureNotice = "";
+                hotkeySuppressUntilTicks = DateTime.UtcNow.Ticks + TimeSpan.FromMilliseconds(350).Ticks;
+                SaveConfig();
+                statusMessage = clearedOther != null
+                    ? $"Bound '{boundLabel}' -> {boundText} (unbound duplicate from '{clearedOther}')"
+                    : $"Bound '{boundLabel}' -> {boundText}";
+                return;
+            }
+        }
         private bool avatarFrozen = false;
         private float blinkHoldTimer = 0f;
         private bool blinkSuppressUntilReset = false;
@@ -183,56 +512,60 @@ namespace DandadanMatePlugin
         private string cfgPath;
         private bool cfgDisableShadows = true;
         private bool cfgAutoHusbando = true;
-        private bool cfgEnableColorGrading = false;
-        private float cfgExposure = 0f;
-        private float cfgGamma = 0f;
-        private float cfgContrast = 0f;
-        private float cfgSaturation = 0f;
-        private float cfgVibrance = 0f;
+        private bool cfgEnableColorGrading = true;
+        private float cfgExposure = 0.066f;
+        private float cfgGamma = -0.055f;
+        private float cfgContrast = 10.989f;
+        private float cfgSaturation = 9.89f;
+        private float cfgVibrance = -50.549f;
         private float cfgTemperature = 0f;
         private float cfgTint = 0f;
         private float cfgLightMultiplier = 1f;
-        private bool cfgRandomCompassAnims = false;
-        private float cfgRandomAnimInterval = 60f;
+        private bool cfgRandomCompassAnims = true;
+        private float cfgRandomAnimInterval = 300f;
         private bool cfgPlayVoiceWithAnim = true;
         private string cfgCompassRoot = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame";
         private bool cfgAntiCheatGuard = true;
-        private bool cfgAutoHideDuringGames = false;
+        private bool cfgAutoHideDuringGames = true;
         private bool cfgAutoHideOnFullscreen = true;
         private bool hiddenByFullscreen = false;
         private float fullscreenCheckTimer = 0f;
         private string cfgExtraGameProcesses = "";
 
         // Rim Light settings (VRM MToon shader)
-        private bool cfgEnableRimLight = false;
-        private float cfgRimIntensity = 0.8f;
-        private float cfgRimReach = 0.15f;
-        private float cfgRimSharpness = 4.0f;
+        private bool cfgEnableRimLight = true;
+        private float cfgRimIntensity = 0.404f;
+        private float cfgRimReach = 0.11f;
+        private float cfgRimSharpness = 9.22f;
         // Dynamic Ambient Occlusion (PostProcessing SAO — works with Ultra MSAA!)
         private bool cfgEnableBakedAO = true;
-        private float cfgBakedAOStrength = 0.55f;
+        private float cfgBakedAOStrength = 0.106f;
         private readonly Dictionary<Texture2D, Color32[]> origBakedBaseTextures = new Dictionary<Texture2D, Color32[]>();
         private readonly Dictionary<Texture2D, Texture2D> compositeAOTextures = new Dictionary<Texture2D, Texture2D>();
         private readonly Dictionary<string, byte[]> cachedAOMapBytes = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         private string lastAppliedAOModelKey = "";
         private int lastAppliedAOAvatarId = 0;
 
-        private bool cfgEnableDynamicAO = false;
+        private bool cfgEnableDynamicAO = true;
         private int cfgAOMode = 1; // 1 = SAO (MSAA-compatible, default!), 0 = MSVO (non-MSAA only)
         private float cfgAOIntensity = 1.8f;
         private float cfgAOThickness = 2.0f;
-        private float cfgAORadius = 0.28f;
+        private float cfgAORadius = 0.45f;
         private float cfgAODirectLight = 0.35f;
         private float cfgAOR = 0.14f;
         private float cfgAOG = 0.10f;
         private float cfgAOB = 0.18f;
         private float cfgRimLightMix = 0.5f;
-        private float cfgRimR = 1.0f;
-        private float cfgRimG = 1.0f;
+        private float cfgRimR = 0.654f;
+        private float cfgRimG = 0.874f;
         private float cfgRimB = 1.0f;
         private float cfgModelOpacity = 1.0f;
         private bool cfgHoverGhostOutline = false;
         private float cfgHoverGhostStroke = 0.22f;
+        private bool cfgBlackOutline = true;
+        private float cfgBlackOutlineWidth = 0.204f;
+        private bool cfgShowDevControls = false;
+        private const string PluginVersion = "v1.0.0";
         private bool cfgClickPassthrough = false;
         private bool hoverGhostActive = false;
         private bool isHoveringAvatarNow = false;
@@ -254,10 +587,14 @@ namespace DandadanMatePlugin
         private int ghostCloneAvatarId = 0;
         private Material ghostDepthOnlyMat;
         private Material ghostWhiteOutlineMat;
-        private float cfgCoatLapLift = 0.85f;
-        private float cfgMinAvatarScale = 0.08f;
-        private float cfgMaxAvatarScale = 3.0f;
-        private int cfgOpacityMode = 0; // 0=Flattened 2D (DWM), 1=3D Depth-Sorted, 2=3D Soft Blend
+        private Material blackOutlineMat;
+        private readonly List<GameObject> blackOutlineClones = new List<GameObject>();
+        private readonly List<Mesh> blackOutlineMeshes = new List<Mesh>();
+        private int blackOutlineKey = 0;
+        private float cfgCoatLapLift = 1.068f;
+        private float cfgMinAvatarScale = 0.272f;
+        private float cfgMaxAvatarScale = 1.618f;
+        private int cfgOpacityMode = 2; // 0=Flattened 2D (DWM), 1=3D Depth-Sorted, 2=3D Soft Blend
         private Vector2 visualsScroll = Vector2.zero;
         private Vector2 modelsScroll = Vector2.zero;
         private struct OrigMatAlpha
@@ -281,22 +618,22 @@ namespace DandadanMatePlugin
         private Dictionary<Material, OrigMatAlpha> origMatAlphas = new Dictionary<Material, OrigMatAlpha>();
         // Audio settings
         private bool cfgMuteStartupSound = false;
-        private bool cfgDisableStartupPitchVar = false;
+        private bool cfgDisableStartupPitchVar = true;
         private string cfgCustomStartupAudio = "";
         private string cfgStartupAudioMomo = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_dm00_home_start01.wav";
         private string cfgStartupAudioOkarun = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_do00_home_start01.wav";
-        private string cfgStartupAudioTurbo = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_do00_taunt01.wav";
+        private string cfgStartupAudioTurbo = @"C:\Users\Beyon\OneDrive\Documents\DDD_CompassGame\dandadan_audio\vo_hero_do00_game_start02.wav";
         private string cfgStartupAudioCat = "";
-        private float cfgStartupVolume = 0.40f;
+        private float cfgStartupVolume = 0.366f;
         private bool cfgMuteModels = false;
-        private float cfgModelVolume = 0.45f;
+        private float cfgModelVolume = 0.32f;
         private bool cfgEnableGlobalHotkeys = true;
         private float cfgSitYOffset = 0f;
         private float cfgRefTaskbarWorldY = float.NaN;
         private bool cfgHasSavedSitYOffset = false;
         private Dictionary<string, float> cfgPerSitYOffsets = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, float> cfgResSitBias = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
-        private float cfgWinSitBias = 0f;
+        private float cfgWinSitBias = 0f; // saved as WinSitLift: the old WinSitBias (-0.053) made every pose float above app windows
         private bool lastOnAppWin = false;
         private bool cfgFallOnWindowMax = true;
         private IntPtr trackedSitAppHwnd = IntPtr.Zero;
@@ -326,6 +663,11 @@ namespace DandadanMatePlugin
         private float savedHeadBlendBeforeDisable = 0.7f;
         private bool cfgDisableCursorSpineTracking = false;
         private float savedSpineBlendBeforeDisable = 0.5f;
+        private bool cfgDisableGroinCover = true;
+        private readonly Dictionary<object, float> savedIntimeHoverRadii = new Dictionary<object, float>();
+        private readonly Dictionary<object, Transform> savedIntimeBones = new Dictionary<object, Transform>();
+        private bool loggedGroinRegions = false;
+        private float groinCoverCheckTimer = 0f;
         private bool cfgClipBehindTaskbar = true;
         private HashSet<string> cfgExcludedAnims = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private HashSet<string> cfgExcludedAnimsMale = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -339,6 +681,7 @@ namespace DandadanMatePlugin
         private float cfgStandYOffset = 0f;
         private float cfgFootPitch = 0f;
         private bool cfgAutoFootFloorIK = true;
+        private bool cfgShowIKDebugLines = false;
         private Dictionary<string, float> cfgModelStandArmSpread = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private bool prevSnapApplied = false;
         private float snapAppliedDeltaY = 0f;
@@ -388,6 +731,7 @@ namespace DandadanMatePlugin
         private Texture2D opaqueBgTex;
         private Texture2D headerBgTex;
         private Texture2D borderStrokeTex;
+        private Texture2D dividerTex;
         private Texture2D speechBubbleTex;
         private Texture2D speechBubbleTailTex;
         private bool startupRevealed = false;
@@ -403,6 +747,7 @@ namespace DandadanMatePlugin
         private bool compassAnimCharOkarun = false;
         private PlayableGraph mainGraph;
         private bool mainGraphActive = false;
+        private bool lyingPoseOnWindow = false;
         private float mainClipRemaining = 0f;
         private bool manualAnimHold = true;
         private string manualAnimClipName = "";
@@ -429,15 +774,22 @@ namespace DandadanMatePlugin
         private bool cfgShowBigHands = false;
         private bool cfgAutoBigHands = true;
         private float cfgBigHandSize = 1f;     // overall size
-        private float cfgBigHandFill = 0.22f;  // see-through centre opacity
-        private float cfgBigHandGlow = 0.6f;   // halo strength
-        private float cfgBigHandRim = 0.75f;   // inner Fresnel rim intensity
+        private float cfgBigHandFill = 0.428f;  // see-through centre opacity
+        private float cfgBigHandGlow = 0.799f;   // halo strength
+        private float cfgBigHandRim = 0.661f;   // inner Fresnel rim intensity
+        private float cfgBigHandReach = 0.30f; // how far the giant arm keeps going along her own forearm before it bends
+        private float cfgBigHandWrap = 1f;     // how loosely the giant arm wraps around her own arm
+        private float cfgBigHandFollow = 0.6f; // how much the giant hand itself goes where a raised arm points
         private PsychicHand leftBigHand;
         private PsychicHand rightBigHand;
+        private int cfgBigHandPoseMode = 0; // 0=Auto Cycle, 1=Guard Arch, 2=Psychic Grab, 3=Palm Blast, 4=Victory Spread
         private bool bigHandLoadFailed = false;
         private float bigHandShowLerp = 0f;
+        private bool reaction05SawHeart = false;
+        private float reaction05HeartGrace = 0f;
+        private string lastPsychicAnimTag = "";
         private bool cfgShowSpeechBubble = true;
-        private float cfgBubbleYOffset = -40f;
+        private float cfgBubbleYOffset = 8f;
         private float cfgBubbleFontSize = 15f;
         private bool cfgBubbleBold = true;
         private float cfgBubbleShadowIntensity = 0.75f;
@@ -478,9 +830,9 @@ namespace DandadanMatePlugin
         private string lastPoolAnimName = "";
         private float poolIdleTimer = 0f;
 
-        private string statusMessage = "Ready (Ctrl+Alt+M: Panel | Ctrl+Alt+V: Hide | Ctrl+Alt+N: Next Monitor)";
+        private string statusMessage = "Ready";
 
-        private static readonly string[] MaleKeywords = { "okarun", "evileye", "cm00", "at00", "jiji", "male" };
+        private static readonly string[] MaleKeywords = { "okarun", "turbogranny", "bugdoll", "bd00", "evileye", "cm00", "at00", "jiji", "male" };
         private static readonly HashSet<string> DefaultAntiCheatAndGames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "vgc", "VALORANT-Win64-Shipping", "EasyAntiCheat", "EasyAntiCheat_EOS",
@@ -545,11 +897,59 @@ namespace DandadanMatePlugin
             DespawnTandem();
         }
 
+        private void ResolvePortableAssetPaths()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(cfgCompassRoot) || !Directory.Exists(cfgCompassRoot))
+                {
+                    string dllDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
+                    string portable = Path.Combine(dllDir, "DandadanAssets");
+                    if (Directory.Exists(portable))
+                    {
+                        cfgCompassRoot = portable;
+                        DandadanBootstrap.Log($"Auto-detected portable asset folder: {cfgCompassRoot}");
+                    }
+                    else if (Directory.Exists(Path.Combine(dllDir, "vrm_output")))
+                    {
+                        cfgCompassRoot = dllDir;
+                    }
+                }
+                if (!string.IsNullOrEmpty(cfgCompassRoot) && Directory.Exists(cfgCompassRoot))
+                {
+                    string audioDir = Path.Combine(cfgCompassRoot, "dandadan_audio");
+                    if (Directory.Exists(audioDir))
+                    {
+                        RemapAudioIfMissing(ref cfgStartupAudioMomo, audioDir, "vo_hero_dm00_home_start01.wav");
+                        RemapAudioIfMissing(ref cfgStartupAudioOkarun, audioDir, "vo_hero_do00_home_start01.wav");
+                        RemapAudioIfMissing(ref cfgStartupAudioTurbo, audioDir, "vo_hero_do00_game_start02.wav");
+                        if (!string.IsNullOrEmpty(cfgCustomStartupAudio) && !File.Exists(cfgCustomStartupAudio))
+                            RemapAudioIfMissing(ref cfgCustomStartupAudio, audioDir, Path.GetFileName(cfgCustomStartupAudio));
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void RemapAudioIfMissing(ref string path, string audioDir, string fallbackFile)
+        {
+            if (!string.IsNullOrEmpty(path) && File.Exists(path)) return;
+            string name = !string.IsNullOrEmpty(path) ? Path.GetFileName(path) : fallbackFile;
+            if (string.IsNullOrEmpty(name)) return;
+            string candidate = Path.Combine(audioDir, name);
+            if (File.Exists(candidate)) path = candidate;
+            else if (!string.IsNullOrEmpty(fallbackFile))
+            {
+                string fb = Path.Combine(audioDir, fallbackFile);
+                if (File.Exists(fb)) path = fb;
+            }
+        }
+
         private void LoadConfig()
         {
             try
             {
-                if (!File.Exists(cfgPath)) { SaveConfig(); return; }
+                if (!File.Exists(cfgPath)) { ResolvePortableAssetPaths(); SaveConfig(); return; }
                 foreach (var raw in File.ReadAllText(cfgPath).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     int eq = raw.IndexOf('=');
@@ -588,6 +988,12 @@ namespace DandadanMatePlugin
                         case "MuteModels": bool.TryParse(v, out cfgMuteModels); break;
                         case "ModelVolume": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgModelVolume); break;
                         case "EnableGlobalHotkeys": bool.TryParse(v, out cfgEnableGlobalHotkeys); break;
+                        case "Hotkey_Menu": hkMenu.Parse(v); break;
+                        case "Hotkey_Hide": hkHide.Parse(v); break;
+                        case "Hotkey_Freeze": hkFreeze.Parse(v); break;
+                        case "Hotkey_CycleAnim": hkCycleAnim.Parse(v); break;
+                        case "Hotkey_NextMon": hkNextMon.Parse(v); break;
+                        case "Hotkey_Restart": hkRestart.Parse(v); break;
                         case "SitYOffset":
                             if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgSitYOffset))
                                 cfgHasSavedSitYOffset = true;
@@ -599,10 +1005,12 @@ namespace DandadanMatePlugin
                         case "ClipBehindTaskbar": bool.TryParse(v, out cfgClipBehindTaskbar); break;
                         case "Enable3DTaskbarDepth": bool.TryParse(v, out cfgEnable3DTaskbarDepth); break;
                         case "StandYOffset": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgStandYOffset); break;
-                        case "WinSitBias": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgWinSitBias); break;
+                        case "WinSitLift": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgWinSitBias); break;
                         case "FallOnWindowMax": bool.TryParse(v, out cfgFallOnWindowMax); break;
                         case "FootPitch": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgFootPitch); break;
                         case "AutoFootFloorIK": bool.TryParse(v, out cfgAutoFootFloorIK); break;
+                        case "ShowIKDebugLines": bool.TryParse(v, out cfgShowIKDebugLines); break;
+                        case "ShowStandPulse": bool.TryParse(v, out cfgShowStandPulse); break;
                         case "EnableRimLight": bool.TryParse(v, out cfgEnableRimLight); break;
                         case "RimIntensity": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimIntensity); break;
                         case "RimReach": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgRimReach); break;
@@ -614,6 +1022,7 @@ namespace DandadanMatePlugin
                         case "DisableCursorHeadTracking": bool.TryParse(v, out cfgDisableCursorHeadTracking); break;
                         case "SavedHeadBlend": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out savedHeadBlendBeforeDisable); break;
                         case "DisableCursorSpineTracking": bool.TryParse(v, out cfgDisableCursorSpineTracking); break;
+                        case "DisableGroinCover": bool.TryParse(v, out cfgDisableGroinCover); break;
                         case "SavedSpineBlend": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out savedSpineBlendBeforeDisable); break;
                         case "EnableBakedAO": bool.TryParse(v, out cfgEnableBakedAO); break;
                         case "BakedAOStrength": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBakedAOStrength); break;
@@ -632,10 +1041,17 @@ namespace DandadanMatePlugin
                         case "ClickPassthrough": bool.TryParse(v, out cfgClickPassthrough); break;
                         case "ShowBigHands": bool.TryParse(v, out cfgShowBigHands); break;
                         case "AutoBigHands": bool.TryParse(v, out cfgAutoBigHands); break;
+                        case "BigHandPoseMode": int.TryParse(v, out cfgBigHandPoseMode); break;
                         case "BigHandSize": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandSize); break;
                         case "BigHandFill": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandFill); break;
                         case "BigHandGlow": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandGlow); break;
                         case "BigHandRim": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandRim); break;
+                        case "BigHandReach": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandReach); break;
+                        case "BigHandWrap": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandWrap); break;
+                        case "BigHandFollow": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBigHandFollow); break;
+                        case "ShowDevControls": bool.TryParse(v, out cfgShowDevControls); break;
+                        case "BlackOutlineWidth": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgBlackOutlineWidth); break;
+                        case "BlackOutline": bool.TryParse(v, out cfgBlackOutline); break;
                         case "CoatLapLift": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgCoatLapLift); break;
                         case "MinAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMinAvatarScale); break;
                         case "MaxAvatarScale": float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out cfgMaxAvatarScale); break;
@@ -807,6 +1223,7 @@ namespace DandadanMatePlugin
                             break;
                     }
                 }
+                ResolvePortableAssetPaths();
                 DandadanBootstrap.Log($"Loaded config from {cfgPath}");
             }
             catch (Exception ex) { DandadanBootstrap.Log($"LoadConfig error: {ex.Message}"); }
@@ -848,16 +1265,24 @@ namespace DandadanMatePlugin
                     $"MuteModels={cfgMuteModels}",
                     $"ModelVolume={cfgModelVolume.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableGlobalHotkeys={cfgEnableGlobalHotkeys}",
+                    $"Hotkey_Menu={hkMenu.Format()}",
+                    $"Hotkey_Hide={hkHide.Format()}",
+                    $"Hotkey_Freeze={hkFreeze.Format()}",
+                    $"Hotkey_CycleAnim={hkCycleAnim.Format()}",
+                    $"Hotkey_NextMon={hkNextMon.Format()}",
+                    $"Hotkey_Restart={hkRestart.Format()}",
                     $"SitYOffset={cfgSitYOffset.ToString(CultureInfo.InvariantCulture)}",
                     $"RefTaskbarWorldY={(float.IsNaN(cfgRefTaskbarWorldY) ? "" : cfgRefTaskbarWorldY.ToString(CultureInfo.InvariantCulture))}",
                     $"SnapToTaskbarTop={cfgSnapToTaskbarTop}",
                     $"ClipBehindTaskbar={cfgClipBehindTaskbar}",
                     $"Enable3DTaskbarDepth={cfgEnable3DTaskbarDepth}",
                     $"StandYOffset={cfgStandYOffset.ToString(CultureInfo.InvariantCulture)}",
-                    $"WinSitBias={cfgWinSitBias.ToString(CultureInfo.InvariantCulture)}",
+                    $"WinSitLift={cfgWinSitBias.ToString(CultureInfo.InvariantCulture)}",
                     $"FallOnWindowMax={cfgFallOnWindowMax}",
                     $"FootPitch={cfgFootPitch.ToString(CultureInfo.InvariantCulture)}",
                     $"AutoFootFloorIK={cfgAutoFootFloorIK}",
+                    $"ShowIKDebugLines={cfgShowIKDebugLines}",
+                    $"ShowStandPulse={cfgShowStandPulse}",
                     $"EnableRimLight={cfgEnableRimLight}",
                     $"RimIntensity={cfgRimIntensity.ToString(CultureInfo.InvariantCulture)}",
                     $"RimReach={cfgRimReach.ToString(CultureInfo.InvariantCulture)}",
@@ -869,6 +1294,7 @@ namespace DandadanMatePlugin
                     $"DisableCursorHeadTracking={cfgDisableCursorHeadTracking}",
                     $"SavedHeadBlend={savedHeadBlendBeforeDisable.ToString(CultureInfo.InvariantCulture)}",
                     $"DisableCursorSpineTracking={cfgDisableCursorSpineTracking}",
+                    $"DisableGroinCover={cfgDisableGroinCover}",
                     $"SavedSpineBlend={savedSpineBlendBeforeDisable.ToString(CultureInfo.InvariantCulture)}",
                     $"EnableBakedAO={cfgEnableBakedAO}",
                     $"BakedAOStrength={cfgBakedAOStrength.ToString(CultureInfo.InvariantCulture)}",
@@ -887,10 +1313,17 @@ namespace DandadanMatePlugin
                     $"ClickPassthrough={cfgClickPassthrough}",
                     $"ShowBigHands={cfgShowBigHands}",
                     $"AutoBigHands={cfgAutoBigHands}",
+                    $"BigHandPoseMode={cfgBigHandPoseMode}",
                     $"BigHandSize={cfgBigHandSize.ToString(CultureInfo.InvariantCulture)}",
                     $"BigHandFill={cfgBigHandFill.ToString(CultureInfo.InvariantCulture)}",
                     $"BigHandGlow={cfgBigHandGlow.ToString(CultureInfo.InvariantCulture)}",
                     $"BigHandRim={cfgBigHandRim.ToString(CultureInfo.InvariantCulture)}",
+                    $"BigHandReach={cfgBigHandReach.ToString(CultureInfo.InvariantCulture)}",
+                    $"BigHandWrap={cfgBigHandWrap.ToString(CultureInfo.InvariantCulture)}",
+                    $"BigHandFollow={cfgBigHandFollow.ToString(CultureInfo.InvariantCulture)}",
+                    $"BlackOutlineWidth={cfgBlackOutlineWidth.ToString(CultureInfo.InvariantCulture)}",
+                    $"BlackOutline={cfgBlackOutline}",
+                    $"ShowDevControls={cfgShowDevControls}",
                     $"CoatLapLift={cfgCoatLapLift.ToString(CultureInfo.InvariantCulture)}",
                     $"MinAvatarScale={cfgMinAvatarScale.ToString(CultureInfo.InvariantCulture)}",
                     $"MaxAvatarScale={cfgMaxAvatarScale.ToString(CultureInfo.InvariantCulture)}",
@@ -995,19 +1428,19 @@ namespace DandadanMatePlugin
 
                     // Insert "Move to Next Monitor" directly under "Move To Main Monitor"
                     int mainMonIdx = list.FindIndex(item => item.Item1 != null && item.Item1.IndexOf("Main Monitor", StringComparison.OrdinalIgnoreCase) >= 0);
-                    var nextMonItem = ("Move to Next Monitor (Ctrl+Alt+N)", (Action)(() => MoveToNextMonitor()));
+                    var nextMonItem = ($"Move to Next Monitor{hkNextMon.FormatParen()}", (Action)(() => MoveToNextMonitor()));
                     if (mainMonIdx >= 0) list.Insert(mainMonIdx + 1, nextMonItem);
                     else list.Insert(0, nextMonItem);
 
                     int quitIdx = list.FindIndex(item => item.Item1 != null && item.Item1.IndexOf("Quit", StringComparison.OrdinalIgnoreCase) >= 0);
                     var extras = new List<(string, Action)>
                     {
-                        ("Dandadan Controls (Ctrl+Alt+M)", () => showWindow = !showWindow),
-                        (avatarHidden ? "Show Avatar (Ctrl+Alt+V)" : "Hide Avatar (Ctrl+Alt+V)", () => ToggleHideAvatar()),
-                        (avatarFrozen ? "Unfreeze Frame (Ctrl+Alt+F)" : "Freeze Frame (Ctrl+Alt+F)", () => ToggleFreezeFrame()),
-                        ("Cycle Animation (Ctrl+Alt+A)", () => CycleNextAnimation()),
+                        ($"Dandadan Controls{hkMenu.FormatParen()}", () => showWindow = !showWindow),
+                        (avatarHidden ? $"Show Avatar{hkHide.FormatParen()}" : $"Hide Avatar{hkHide.FormatParen()}", () => ToggleHideAvatar()),
+                        (avatarFrozen ? $"Unfreeze Frame{hkFreeze.FormatParen()}" : $"Freeze Frame{hkFreeze.FormatParen()}", () => ToggleFreezeFrame()),
+                        ($"Cycle Animation{hkCycleAnim.FormatParen()}", () => CycleNextAnimation()),
                         (cfgEnableGlobalHotkeys ? "[ON] Global Hotkeys (Click to Disable)" : "[OFF] Global Hotkeys (Click to Enable)", () => { cfgEnableGlobalHotkeys = !cfgEnableGlobalHotkeys; SaveConfig(); statusMessage = cfgEnableGlobalHotkeys ? "Global Hotkeys ON" : "Global Hotkeys OFF (Tray-only)"; }),
-                        ("Restart MateEngine (Ctrl+Alt+R)", () => RestartApp()),
+                        ($"Restart MateEngine{hkRestart.FormatParen()}", () => RestartApp()),
                     };
                     if (quitIdx >= 0) list.InsertRange(quitIdx, extras);
                     else list.AddRange(extras);
@@ -1473,6 +1906,56 @@ namespace DandadanMatePlugin
             catch { }
         }
 
+        // Which of our characters a loaded model is, read from the model itself. Null for anyone else's model.
+        private static string ModelKind(GameObject av)
+        {
+            foreach (var r in av.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null || r.sharedMaterials == null) continue;
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m == null) continue;
+                    string n = m.name.ToLowerInvariant();
+                    if (n.Contains("turbogranny")) return "cat";
+                    if (n.Contains("okarun")) return n.Contains("turbo") ? "turbo" : "okarun";
+                    if (n.Contains("momo")) return "momo";
+                }
+            }
+            return null;
+        }
+
+        private GameObject movementAvatar;
+        private string movementKind;
+        private AvatarAnimatorController movementCtrl;
+        private Animator movementAnim;
+
+        // Our characters always move as themselves: Momo female, everyone else male, whatever Mate's own
+        // toggle says. Other people's models keep Mate's setting.
+        private void KeepOwnMovements(GameObject av)
+        {
+            if (av != movementAvatar)
+            {
+                bool wasOurs = movementKind != null;
+                movementAvatar = av;
+                movementKind = ModelKind(av);
+                movementCtrl = av.GetComponentInChildren<AvatarAnimatorController>(true) ?? FindFirstObjectByType<AvatarAnimatorController>();
+                movementAnim = GetCurrentAvatarAnimator();
+                if (movementKind == null && wasOurs && movementCtrl != null && SaveLoadHandler.Instance != null)
+                    movementCtrl.enableHusbandoMode = SaveLoadHandler.Instance.data.enableHusbandoMode;
+                // Loaded from Mate's own library: forget the character we switched to earlier, or this one gets its voice, faces and animations
+                if (movementKind != null && lastSwitchedVrmName != "" && GetActiveCharacterKey() != movementKind) lastSwitchedVrmName = "";
+                DandadanBootstrap.Log($"Movements: {movementKind ?? "other model"}");
+            }
+            if (movementKind != null && movementCtrl != null) movementCtrl.enableHusbandoMode = movementKind != "momo";
+            // Mate has no male sitting poses. Of its window sits only 4 (plain sit) and 5 (lying propped on an arm) suit him.
+            if (movementKind != null && movementKind != "momo" && movementAnim != null)
+            {
+                int sitParam = Animator.StringToHash("WindowSitIndex");
+                float sit = movementAnim.GetFloat(sitParam);
+                if (sit != 4f && sit != 5f) movementAnim.SetFloat(sitParam, 4f + (int)sit % 2);
+            }
+        }
+
         private void ApplyHusbandoState(bool shouldBeMale)
         {
             var toggles = FindFirstObjectByType<SettingsHandlerToggles>(FindObjectsInactive.Include);
@@ -1502,7 +1985,13 @@ namespace DandadanMatePlugin
 
         private void EnforceAvatarScaleLimits()
         {
-            if (fallAnimRunning) return;
+            if (fallAnimRunning)
+            {
+                // the fall owns the size: a scroll meanwhile would otherwise pop in when it ends
+                if (cachedScaleCtrl != null && GetField(cachedScaleCtrl, "avatarSizeSlider") is UnityEngine.UI.Slider fs && fs != null)
+                    SetField(cachedScaleCtrl, "targetSize", fs.value);
+                return;
+            }
             float lo = Mathf.Clamp(cfgMinAvatarScale, 0.05f, 2.9f);
             float hi = Mathf.Clamp(cfgMaxAvatarScale, lo + 0.05f, 3.0f);
             if (cachedScaleCtrl == null)
@@ -1543,18 +2032,22 @@ namespace DandadanMatePlugin
 
             if (GetField(cachedScaleCtrl, "modelRoot") is Transform mr && mr != null)
             {
-                float curS = mr.localScale.x;
+                // MateEngineX's SaveLoadHandler.ApplyAllSettingsToAllAvatars() scales the active avatar child
+                // (AvatarAnimatorController.transform), NEVER modelRoot ("Model"). Keep modelRoot at 1.0 so
+                // parent * child scales NEVER double-multiply into tiny^2 scale and pop 3x on first hover!
+                if (Mathf.Abs(mr.localScale.x - 1f) > 0.001f || Mathf.Abs(mr.localScale.y - 1f) > 0.001f || Mathf.Abs(mr.localScale.z - 1f) > 0.001f)
+                    mr.localScale = Vector3.one;
+            }
+
+            var avObj = GetCurrentAvatarObject();
+            if (avObj != null)
+            {
+                float curS = avObj.transform.localScale.x;
                 float clampedS = Mathf.Clamp(curS, lo, hi);
                 if (Mathf.Abs(clampedS - curS) > 0.001f)
-                    mr.localScale = Vector3.one * clampedS;
-                else if (targetClamped > 0.04f && sl != null && Mathf.Abs(sl.value - targetClamped) < 0.01f && Mathf.Abs(curS - targetClamped) > 0.03f)
-                    mr.localScale = Vector3.one * targetClamped;
-
-                if (GetField(cachedScaleCtrl, "currentModel") is GameObject cm && cm != null && cm.transform != mr)
-                {
-                    if (Mathf.Abs(cm.transform.localScale.x - 1f) > 0.001f)
-                        cm.transform.localScale = Vector3.one;
-                }
+                    avObj.transform.localScale = Vector3.one * clampedS;
+                else if (targetClamped > 0.04f && sl != null && Mathf.Abs(sl.value - targetClamped) < 0.01f && Mathf.Abs(curS - targetClamped) > 0.01f)
+                    avObj.transform.localScale = Vector3.one * targetClamped;
             }
         }
 
@@ -1755,6 +2248,7 @@ namespace DandadanMatePlugin
 
         private void ApplyWindowAlpha(float alpha01)
         {
+            if (!startupRevealed) return; // Never unhide the boot window before startup reveal
             try
             {
                 IntPtr hwnd = GetUnityHwnd();
@@ -2263,14 +2757,18 @@ namespace DandadanMatePlugin
             SetRenderersEnabled(GetCurrentAvatarObject(), !avatarHidden);
             if (tandemInstance != null)
                 SetRenderersEnabled(tandemInstance.Root, !avatarHidden);
-            statusMessage = avatarHidden ? "Avatar Hidden (Ctrl+Alt+V to show)" : "Avatar Visible";
+            statusMessage = avatarHidden
+                ? (hkHide.Vk != 0 ? $"Avatar Hidden ({hkHide.Format()} to show)" : "Avatar Hidden")
+                : "Avatar Visible";
         }
 
         private void ToggleFreezeFrame()
         {
             avatarFrozen = !avatarFrozen;
             ApplyFreezeState();
-            statusMessage = avatarFrozen ? "Frame Frozen (Ctrl+Alt+F to unfreeze)" : "Animation Resumed";
+            statusMessage = avatarFrozen
+                ? (hkFreeze.Vk != 0 ? $"Frame Frozen ({hkFreeze.Format()} to unfreeze)" : "Frame Frozen")
+                : "Animation Resumed";
         }
 
         private void ApplyFreezeState()
@@ -2324,13 +2822,68 @@ namespace DandadanMatePlugin
             }
         }
 
+        // The vo_hero_do00_ lines hold both of his voices: menu lines are regular Okarun, battle lines are Turbo.
+        private static string OkarunVoiceFor(string n, bool turbo)
+        {
+            string l =
+                n.Contains("game_start") ? (turbo ? "game_start*" : "home_start02") :
+                n.Contains("gacha") && n.Contains("result") ? (turbo ? "life_max*" : "gacha_result*") :
+                n.Contains("gacha") ? (turbo ? "cap_start*" : "gacha_start*") :
+                n.Contains("error") ? (turbo ? "debuff*" : "reaction07_01") :
+                n.Contains("landing") ? (turbo ? "landing*" : "home_start03") :
+                n.Contains("medal") ? (turbo ? "thx_buff*" : "medal*") :
+                n.Contains("respawn") ? (turbo ? "respown*" : "reaction05_05") :
+                n.Contains("skill_start") ? (turbo ? "sp_start*" : "reaction09*") :
+                n.Contains("reaction01") ? (turbo ? "taunt*" : "reaction01*") :
+                n.Contains("reaction02") ? (turbo ? "stan01" : "reaction02*") :
+                n.Contains("reaction03") ? (turbo ? "card_skill0*" : "inbox*") :
+                n.Contains("reaction04") ? (turbo ? "other*" : "reaction04*") :
+                n.Contains("reaction05") ? (turbo ? "passive*" : "selected*") :
+                n.Contains("reaction06") ? (turbo ? "kill_enemy*" : "reaction06*") :
+                n.Contains("idle") ? (turbo ? "game_start*" : "home_start*") :
+                turbo ? "taunt*" : "pose*";
+            return "vo_hero_do00_" + l + ".wav";
+        }
+
+        private string GetVoicePatternForCompassAnim(string animName, bool isOkarun)
+        {
+            string who = GetActiveCharacterKey();
+            if (who == "cat") return null; // she has no voice lines
+            if (isOkarun) return OkarunVoiceFor((animName ?? "").ToLowerInvariant(), who == "turbo");
+            string p = "vo_hero_dm00_";
+            if (string.IsNullOrEmpty(animName)) return p + "pose*.wav";
+            string n = animName.ToLowerInvariant();
+
+            if (n.Contains("game_start")) return p + "game_start*.wav";
+            if (n.Contains("gacha") && n.Contains("result")) return p + "gacha_result*.wav";
+            if (n.Contains("gacha")) return p + "gacha_start*.wav";
+            if (n.Contains("error")) return p + "debuff*.wav";
+            if (n.Contains("landing")) return p + "landing*.wav";
+            if (n.Contains("medal")) return p + "medal*.wav";
+            if (n.Contains("respawn")) return p + "respown*.wav";
+            if (n.Contains("skill_start")) return p + "sp_start*.wav";
+            if (n.Contains("reaction01")) return p + "reaction01*.wav";
+            if (n.Contains("reaction02")) return p + "reaction02*.wav";
+            if (n.Contains("reaction03")) return p + "reaction03*.wav";
+            if (n.Contains("reaction04")) return p + "reaction10*.wav";
+            if (n.Contains("reaction05")) return p + "reaction08.wav";
+            if (n.Contains("reaction06")) return p + "reaction06*.wav";
+            if (n.Contains("idle")) return p + "home_start*.wav";
+            return p + "pose*.wav";
+        }
+
         private void PlayCompassPose(CompassPoseClip clip, string optionalWavPattern = null, bool loop = false)
         {
             if (clip == null) return;
-            StopMainCustomAnim(false);
-            // Recreate HumanPoseHandler cleanly in case a prior PlayableGraph.Destroy() invalidated the native stream
-            mainCompassRunner.ResetCache();
             var anim = GetCurrentAvatarAnimator();
+            // Capture current live anatomical pose BEFORE stopping previous clip so transitions crossfade directly (zero idle snap!)
+            if (anim != null) mainCompassRunner.CaptureSnapshot(anim, 0.38f);
+            bool destroyedGraph = false;
+            if (mainGraphActive && mainGraph.IsValid()) { mainGraph.Destroy(); destroyedGraph = true; }
+            mainGraphActive = false;
+            mainClipRemaining = 0f;
+            manualAnimClipName = clip.Name;
+            if (destroyedGraph) mainCompassRunner.ResetCache();
             if (anim != null) anim.enabled = true;
             mainCompassRunner.Play(clip, loop);
             cfgLastAnimName = clip.Name;
@@ -2347,7 +2900,9 @@ namespace DandadanMatePlugin
         {
             var anim = GetCurrentAvatarAnimator();
             if (anim == null || clip == null) { statusMessage = "No active Animator found"; return; }
-            StopMainCustomAnim(false);
+            // Snapshot current pose so PlayableGraph clip smoothly eases in over 0.35s instead of 1-frame popping!
+            mainCompassRunner.BeginFadeOut(anim, 0.35f);
+            if (mainGraphActive && mainGraph.IsValid()) mainGraph.Destroy();
 
             mainGraph = PlayableGraph.Create("CompassMainAnim");
             mainGraph.SetTimeUpdateMode(DirectorUpdateMode.GameTime);
@@ -2356,6 +2911,7 @@ namespace DandadanMatePlugin
             playable.SetApplyFootIK(false);
             output.SetSourcePlayable(playable);
             mainGraph.Play();
+            mainCompassRunner.ResetCache();
             mainGraphActive = true;
             manualAnimClipName = clip.name;
             mainClipRemaining = holdLoop ? float.PositiveInfinity : Mathf.Max(clip.length, 1.0f);
@@ -2369,14 +2925,50 @@ namespace DandadanMatePlugin
                 TryPlayWav(optionalWavPattern);
         }
 
+        // Mate's window lying pose is a different animation from the taskbar one the user tuned (spine, legs, arm, foot).
+        // On a window, Momo plays the taskbar one so both look the same. True if the pose changed this frame.
+        private bool UseTaskbarLyingPose(Animator anim)
+        {
+            const string lying = "PET_SIT_06";
+            if (fallAnimRunning) { lyingPoseOnWindow = false; return false; }
+            if (lyingPoseOnWindow)
+            {
+                if (mainGraphActive && manualAnimClipName == lying)
+                {
+                    if (GetField(GetCachedWh(), "wasSitting") is bool ws && ws) return false;
+                    StopMainCustomAnim(false); // the window is gone
+                }
+                lyingPoseOnWindow = false;
+                return true;
+            }
+            if (mainGraphActive || movementKind != "momo" || activeSitClipKey != "BETA_PET_WINDOW_LAY" ||
+                IsUserDraggingNow() || !IsSittingOnAppWindow()) return false;
+            RefreshMateAnimClips(anim);
+            var clip = cachedMateClips.FirstOrDefault(c => c.name == lying);
+            if (clip == null) return false;
+            string prevName = cfgLastAnimName;
+            bool prevCompass = cfgLastAnimIsCompass, prevHold = cfgLastAnimHold;
+            PlayClipOnMain(clip, null, true);
+            cfgLastAnimName = prevName;
+            cfgLastAnimIsCompass = prevCompass;
+            cfgLastAnimHold = prevHold;
+            SaveConfig();
+            return lyingPoseOnWindow = true;
+        }
+
         private void StopMainCustomAnim(bool clearSavedAnim = true)
         {
+            var anim = GetCurrentAvatarAnimator();
+            bool hadCustom = mainGraphActive || mainCompassRunner.Active;
+            if (hadCustom && anim != null)
+                mainCompassRunner.BeginFadeOut(anim, 0.35f);
+            else
+                mainCompassRunner.Stop();
             bool destroyedGraph = false;
             if (mainGraphActive && mainGraph.IsValid()) { mainGraph.Destroy(); destroyedGraph = true; }
             mainGraphActive = false;
             mainClipRemaining = 0f;
             manualAnimClipName = "";
-            mainCompassRunner.Stop();
             if (destroyedGraph) mainCompassRunner.ResetCache();
             tandemCompassRunner.Stop();
             if (clearSavedAnim && !string.IsNullOrEmpty(cfgLastAnimName))
@@ -2428,7 +3020,7 @@ namespace DandadanMatePlugin
                 string cur = mainCompassRunner.Active ? mainCompassRunner.ActiveClip.Name : "";
                 int ci = pool.FindIndex(c => string.Equals(c.Name, cur, StringComparison.OrdinalIgnoreCase));
                 var nextPose = pool[(ci + 1) % pool.Count];
-                string wavPat = compassAnimCharOkarun ? "vo_hero_do00_reaction*.wav" : "vo_hero_dm00_reaction*.wav";
+                string wavPat = GetVoicePatternForCompassAnim(nextPose.Name, compassAnimCharOkarun);
                 PlayCompassPose(nextPose, wavPat, manualAnimHold);
                 return;
             }
@@ -2647,11 +3239,21 @@ namespace DandadanMatePlugin
             return b;
         }
 
-        private float GetScaleBaseSitComp(string sitClipKey) => 0f;
+        // Okarun borrows Momo's seat heights, which were tuned to her skirt, so his trousers hung 9-31 px above the edge (size 0.5).
+        // Measured per pose; one full unit is about 545 px at that size.
+        private float GetSeatContactFix(string sitClipKey)
+        {
+            if (string.IsNullOrEmpty(sitClipKey) || sitClipKey == "PET_SIT_06") return 0f;
+            string mk = GetActiveModelKey();
+            if (mk.IndexOf("Momo", StringComparison.OrdinalIgnoreCase) >= 0) return sitClipKey == "PET_SIT_03" ? 0.013f : 0f;
+            if (mk.IndexOf("Okarun", StringComparison.OrdinalIgnoreCase) < 0) return 0f;
+            if (sitClipKey == "PET_SIT_05") return 0.017f;
+            return (sitClipKey == "PET_SIT_03" ? 0.057f : 0.040f) - (mk.IndexOf("Turbo", StringComparison.OrdinalIgnoreCase) >= 0 ? 0.018f : 0f);
+        }
 
         private float GetSavedSitYOffset(string sitClipKey)
         {
-            float bias = GetResSitBias() + GetWinYCompensation() + GetScaleBaseSitComp(sitClipKey);
+            float bias = GetResSitBias() + GetWinYCompensation() + GetSeatContactFix(sitClipKey);
             if (string.IsNullOrEmpty(sitClipKey)) return cfgSitYOffset + bias;
             string res = GetResolutionProfileKey();
             string mk = GetActiveModelKey();
@@ -2679,7 +3281,7 @@ namespace DandadanMatePlugin
 
         private void SetSavedSitYOffset(string sitClipKey, float val)
         {
-            float baseVal = val - GetResSitBias() - GetWinYCompensation() - GetScaleBaseSitComp(sitClipKey);
+            float baseVal = val - GetResSitBias() - GetWinYCompensation() - GetSeatContactFix(sitClipKey);
             if (string.IsNullOrEmpty(sitClipKey))
             {
                 cfgSitYOffset = baseVal;
@@ -2755,6 +3357,70 @@ namespace DandadanMatePlugin
         {
             string mk = GetActiveModelKey();
             return cfgModelHeadRoll.TryGetValue(mk, out float v) ? v : 0f;
+        }
+
+        private void ApplyGroinCoverSetting(Animator anim)
+        {
+            try
+            {
+                foreach (var handler in FindObjectsByType<PetVoiceReactionHandler>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                {
+                    if (handler == null || handler.regions == null) continue;
+                    foreach (var reg in handler.regions)
+                    {
+                        if (reg == null) continue;
+                        string rn = reg.name ?? "";
+                        string hp = reg.hoverAnimationParameter ?? "";
+                        string hs = reg.hoverAnimationState ?? "";
+                        bool isGroin =
+                            hp.IndexOf("Intime", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            hs.IndexOf("Intime", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            rn.IndexOf("Intime", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            rn.IndexOf("Groin", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            rn.IndexOf("Skirt", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            rn.IndexOf("Pelvis", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            reg.targetBone == HumanBodyBones.Hips;
+                        if (!isGroin) continue;
+
+                        if (cfgDisableGroinCover)
+                        {
+                            if (!savedIntimeHoverRadii.ContainsKey(reg) && reg.hoverRadius > 0f)
+                                savedIntimeHoverRadii[reg] = reg.hoverRadius;
+                            if (!savedIntimeBones.ContainsKey(reg) && reg.bone != null)
+                                savedIntimeBones[reg] = reg.bone;
+                            // IMPORTANT: hoverRadius=-1 gets SQUARED to +1m in PetVoiceReactionHandler! Must use 0f + bone=null!
+                            reg.hoverRadius = 0f;
+                            reg.bone = null;
+                            reg.wasHovering = false;
+                            if (!loggedGroinRegions)
+                            {
+                                loggedGroinRegions = true;
+                                DandadanBootstrap.Log($"DisableGroinCover: disabled VoiceRegion name='{rn}' param='{hp}' state='{hs}' bone={reg.targetBone}");
+                            }
+                        }
+                        else
+                        {
+                            if (savedIntimeHoverRadii.TryGetValue(reg, out float origR))
+                                reg.hoverRadius = origR;
+                            if (savedIntimeBones.TryGetValue(reg, out Transform origB) && origB != null)
+                                reg.bone = origB;
+                        }
+                    }
+                }
+                if (cfgDisableGroinCover && anim != null && anim.isActiveAndEnabled && anim.runtimeAnimatorController != null)
+                {
+                    foreach (var p in anim.parameters)
+                    {
+                        if (p.type == AnimatorControllerParameterType.Bool &&
+                            p.name.IndexOf("Intime", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            if (anim.GetBool(p.nameHash))
+                                anim.SetBool(p.nameHash, false);
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         private void ApplyCursorHeadTracking()
@@ -2965,7 +3631,71 @@ namespace DandadanMatePlugin
                 activeDialogueMouthRows.Add(rowA);
         }
 
-        private void SetFaceAtlasRows(GameObject currAvatar, int eyeRow, int mouthRow)
+        // Every character's face sheet is laid out differently. The dialogue code speaks in Momo's rows; these translate
+        // them to the closest drawn face of the others (index = Momo row). Max = last row that has a face on it.
+        private static readonly int[] OkarunEyes  = { 0, 1, 2, 4, 4, 5, 6, 10, 10, 2, 2, 2, 11, 2, 3, 11 };
+        private static readonly int[] OkarunMouth = { 0, 10, 2, 3, 4, 0, 9, 2, 8, 10, 9, 0, 3, 4, 7, 0 };
+        private static readonly int[] TurboEyes   = { 0, 1, 2, 3, 3, 5, 2, 6, 6, 2, 2, 2, 0, 2, 6, 3 };
+        private static readonly int[] TurboMouth  = { 0, 1, 2, 3, 4, 0, 2, 2, 4, 1, 2, 0, 3, 4, 3, 0 };
+        private static readonly int[] CatEyes     = { 0, 4, 2, 3, 5, 5, 2, 7, 7, 2, 2, 1, 0, 1, 0, 0 };
+        private static readonly int[] CatMouth    = { 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0 };
+
+        private static int[] FaceMap(string mn, bool mouth, out int max)
+        {
+            max = mouth ? 14 : 15;
+            if (mn.Contains("turbogranny_cat")) { max = mouth ? 4 : 7; return mouth ? CatMouth : CatEyes; }
+            if (mn.Contains("okarun_turbo")) { max = mouth ? 5 : 7; return mouth ? TurboMouth : TurboEyes; }
+            if (mn.Contains("okarun_normal")) { max = mouth ? 11 : 12; return mouth ? OkarunMouth : OkarunEyes; }
+            return null;
+        }
+
+        private readonly List<Material> faceMats = new List<Material>();
+        private readonly List<int> faceMatMax = new List<int>();
+        private int faceMatsAvatarId = 0;
+        private float faceMatsNext = 0f;
+
+        // Runs last each frame: whatever moved the face (animation, blended expressions, manual pick),
+        // it ends on one whole row that really has a face drawn on it, never between rows or on blank skin.
+        private void KeepFaceOnDrawnRows(GameObject av)
+        {
+            if (av == null) return;
+            if (faceMatsAvatarId != av.GetInstanceID() || UnityEngine.Time.time >= faceMatsNext)
+            {
+                faceMatsAvatarId = av.GetInstanceID();
+                faceMatsNext = UnityEngine.Time.time + 1f;
+                faceMats.Clear(); faceMatMax.Clear();
+                foreach (var r in av.GetComponentsInChildren<Renderer>(true))
+                {
+                    var mats = r != null ? r.sharedMaterials : null;
+                    if (mats == null) continue;
+                    foreach (var m in mats)
+                    {
+                        if (m == null || faceMats.Contains(m)) continue;
+                        string mn = m.name.ToLowerInvariant();
+                        bool mouth = mn.Contains("face_mouth");
+                        if (!mouth && (!mn.Contains("face_eyes") || mn.Contains("closed"))) continue;
+                        if (!mn.Contains("momo") && FaceMap(mn, mouth, out _) == null) continue; // other characters: leave alone
+                        FaceMap(mn, mouth, out int max);
+                        faceMats.Add(m); faceMatMax.Add(max);
+                    }
+                }
+            }
+            for (int i = 0; i < faceMats.Count; i++)
+            {
+                var m = faceMats[i];
+                if (m == null || !m.HasProperty("_MainTex")) continue;
+                float raw = -m.GetTextureOffset("_MainTex").y * 16f;
+                int row = Mathf.RoundToInt(raw);
+                if (row < 0 || row > faceMatMax[i]) row = 0;
+                if (Mathf.Abs(raw - row) < 0.01f) continue;
+                var off = new Vector2(0f, -row / 16f);
+                m.SetTextureOffset("_MainTex", off);
+                if (m.HasProperty("_ShadeTexture")) m.SetTextureOffset("_ShadeTexture", off);
+            }
+        }
+
+        // momoRows: the numbers are Momo's and get translated; false = exact row (manual pick)
+        private void SetFaceAtlasRows(GameObject currAvatar, int eyeRow, int mouthRow, bool momoRows = true)
         {
             if (currAvatar == null) return;
             foreach (var r in currAvatar.GetComponentsInChildren<Renderer>(true))
@@ -2980,7 +3710,8 @@ namespace DandadanMatePlugin
                     string mn = m.name.ToLowerInvariant();
                     if (mn.Contains("face_eyes") && !mn.Contains("closed") && eyeRow >= 0)
                     {
-                        float offY = -eyeRow / 16f;
+                        var map = momoRows ? FaceMap(mn, false, out _) : null;
+                        float offY = -(map != null ? map[eyeRow] : eyeRow) / 16f;
                         if (m.HasProperty("_MainTex_ST")) m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, offY));
                         if (m.HasProperty("_ShadeTexture_ST")) m.SetVector("_ShadeTexture_ST", new Vector4(1f, 1f, 0f, offY));
                         if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", new Vector2(0f, offY));
@@ -2988,7 +3719,8 @@ namespace DandadanMatePlugin
                     }
                     else if (mn.Contains("face_mouth") && mouthRow >= 0)
                     {
-                        float offY = -mouthRow / 16f;
+                        var map = momoRows ? FaceMap(mn, true, out _) : null;
+                        float offY = -(map != null ? map[mouthRow] : mouthRow) / 16f;
                         if (m.HasProperty("_MainTex_ST")) m.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, offY));
                         if (m.HasProperty("_ShadeTexture_ST")) m.SetVector("_ShadeTexture_ST", new Vector4(1f, 1f, 0f, offY));
                         if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", new Vector2(0f, offY));
@@ -3005,7 +3737,7 @@ namespace DandadanMatePlugin
             // Manual 16x16 expression override takes priority when set
             if (manualEyeRow >= 0 || manualMouthRow >= 0)
             {
-                SetFaceAtlasRows(currAvatar, manualEyeRow, manualMouthRow);
+                SetFaceAtlasRows(currAvatar, manualEyeRow, manualMouthRow, false);
                 return;
             }
 
@@ -3024,6 +3756,11 @@ namespace DandadanMatePlugin
                     if (pulse < -0.82f) mouthRow = activeDialogueClosedMouthRow;
                 }
                 SetFaceAtlasRows(currAvatar, activeDialogueEyeRow, mouthRow);
+            }
+            else if (fallAnimRunning)
+            {
+                voiceExprActive = true; // pained face for the whole fall; reset by the branch below afterwards
+                SetFaceAtlasRows(currAvatar, 7, 9);
             }
             else if (voiceExprActive)
             {
@@ -3097,16 +3834,54 @@ namespace DandadanMatePlugin
             bool isMomo = GetActiveCharacterKey() == "momo";
 
             bool psychicAnimPlaying = false;
+            int animPoseOverride = -1;
+            var anim = GetCurrentAvatarAnimator();
             if (isMomo && cfgAutoBigHands && mainCompassRunner != null && mainCompassRunner.Active && !string.IsNullOrEmpty(manualAnimClipName))
             {
                 string cn = manualAnimClipName.ToLowerInvariant();
-                if (cn.Contains("attack") || cn.Contains("hs") || cn.Contains("skill") || cn.Contains("ability") || cn.Contains("win") || cn.Contains("pose") || cn.Contains("appeal"))
+                if (cn != lastPsychicAnimTag || mainCompassRunner.Time < 0.08f)
+                {
+                    lastPsychicAnimTag = cn;
+                    reaction05SawHeart = false;
+                    reaction05HeartGrace = 0f;
+                }
+                if (cn.Contains("attack") || cn.Contains("hs") || cn.Contains("skill") || cn.Contains("ability") ||
+                    cn.Contains("reaction05") || cn.Contains("herogacha") || cn.Contains("game_start") ||
+                    cn.Contains("win") || cn.Contains("pose") || cn.Contains("appeal"))
+                {
                     psychicAnimPlaying = true;
+                    if (cn.Contains("reaction05"))
+                    {
+                        // Heart-hands reaction: show hands during the heart pose, then retract cleanly right after!
+                        float heartNow = anim != null ? PsychicHand.HandsTogether(anim) : 0f;
+                        if (heartNow > 0.22f)
+                        {
+                            reaction05SawHeart = true;
+                            reaction05HeartGrace = 0.22f;
+                        }
+                        else if (reaction05SawHeart)
+                        {
+                            reaction05HeartGrace -= Time.deltaTime;
+                            if (reaction05HeartGrace <= 0f)
+                                psychicAnimPlaying = false;
+                        }
+                        animPoseOverride = 3; // Palm Blast / Heart follow
+                    }
+                    else if (cn.Contains("skill") || cn.Contains("attack"))
+                        animPoseOverride = 3; // Palm Blast
+                    else if (cn.Contains("herogacha") || cn.Contains("game_start") || cn.Contains("win"))
+                        animPoseOverride = 4; // Victory Spread
+                }
+            }
+            else
+            {
+                lastPsychicAnimTag = "";
+                reaction05SawHeart = false;
             }
 
             bool wantHands = isMomo && startupRevealed && !avatarHidden && !hiddenByFullscreen && (cfgShowBigHands || psychicAnimPlaying);
             float targetLerp = wantHands ? 1f : 0f;
-            bigHandShowLerp = Mathf.MoveTowards(bigHandShowLerp, targetLerp, Time.deltaTime * 4.5f);
+            bigHandShowLerp = Mathf.MoveTowards(bigHandShowLerp, targetLerp, Time.deltaTime * 2.8f);
 
             if (bigHandShowLerp <= 0.005f)
             {
@@ -3134,29 +3909,67 @@ namespace DandadanMatePlugin
             }
 
             float t = UnityEngine.Time.time;
-            float smooth = bigHandShowLerp * bigHandShowLerp * (3f - 2f * bigHandShowLerp);
-            PsychicHand.SetLook(cfgBigHandFill, cfgBigHandGlow, cfgBigHandRim, smooth, 0.88f + 0.12f * Mathf.Sin(t * 2.6f));
-            var anim = GetCurrentAvatarAnimator();
-            PlaceBigHand(leftBigHand, currAvatar, anim, HumanBodyBones.LeftUpperArm, -1f, t, smooth, cam);
-            PlaceBigHand(rightBigHand, currAvatar, anim, HumanBodyBones.RightUpperArm, 1f, t + 0.7f, smooth, cam);
+            // Retract all the way into the shoulder root first; only fade opacity at the very end once fully retracted!
+            float retract = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((bigHandShowLerp - 0.08f) / 0.92f));
+            float fadeAlpha = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(bigHandShowLerp / 0.22f));
+            int activePose = animPoseOverride >= 0 ? animPoseOverride : Mathf.Clamp(cfgBigHandPoseMode, 0, PsychicHand.PoseNames.Length - 1);
+            PsychicHand.SetLook(cfgBigHandFill, cfgBigHandGlow, cfgBigHandRim, fadeAlpha, 0.88f + 0.12f * Mathf.Sin(t * 2.6f));
+            PlaceBigHand(leftBigHand, currAvatar, anim, -1f, activePose, t, retract, cam);
+            PlaceBigHand(rightBigHand, currAvatar, anim, 1f, activePose, t, retract, cam);
+        }
+
+        // End of her own hand, following the wrist's bend and half of how far the fingers are curled (a fist must not fold the giant arm back).
+        private static Vector3 HandTip(Animator anim, bool left, Transform elbow, Transform wrist)
+        {
+            var knuckle = anim.GetBoneTransform(left ? HumanBodyBones.LeftMiddleProximal : HumanBodyBones.RightMiddleProximal);
+            var joint = anim.GetBoneTransform(left ? HumanBodyBones.LeftMiddleIntermediate : HumanBodyBones.RightMiddleIntermediate);
+            if (knuckle == null) return wrist.position + (wrist.position - elbow.position) * 0.75f;
+            Vector3 palm = knuckle.position - wrist.position, d = palm.normalized;
+            if (joint != null) d = (d + (joint.position - knuckle.position).normalized).normalized;
+            return knuckle.position + d * palm.magnitude;
         }
 
         // Deliberately not parented to the avatar: the avatar-wide rim/outline/opacity loops would overwrite its materials.
-        private void PlaceBigHand(PsychicHand hand, GameObject avatar, Animator anim, HumanBodyBones shoulder, float side, float t, float show, Camera cam)
+        private void PlaceBigHand(PsychicHand hand, GameObject avatar, Animator anim, float side, int pose, float t, float show, Camera cam)
         {
-            if (!hand.Root.activeSelf) hand.Root.SetActive(true);
-            var bone = anim != null && anim.isHuman ? anim.GetBoneTransform(shoulder) : null;
+            if (!hand.Root.activeSelf) { hand.Root.SetActive(true); hand.Restart(); }
+            bool left = side < 0f, human = anim != null && anim.isHuman;
+            var shoulder = human ? anim.GetBoneTransform(left ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm) : null;
+            var otherShoulder = human ? anim.GetBoneTransform(left ? HumanBodyBones.RightUpperArm : HumanBodyBones.LeftUpperArm) : null;
+            var elbow = human ? anim.GetBoneTransform(left ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm) : null;
+            var wrist = human ? anim.GetBoneTransform(left ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand) : null;
+            var otherElbow = human ? anim.GetBoneTransform(left ? HumanBodyBones.RightLowerArm : HumanBodyBones.LeftLowerArm) : null;
+            var otherWrist = human ? anim.GetBoneTransform(left ? HumanBodyBones.RightHand : HumanBodyBones.LeftHand) : null;
             var tr = hand.Root.transform;
             var av = avatar.transform;
-            tr.position = bone != null ? bone.position : av.TransformPoint(new Vector3(side * 0.12f, 1.25f, 0f));
-            tr.rotation = av.rotation * Quaternion.Euler(Mathf.Sin(t * 1.3f) * 2.5f, Mathf.Sin(t * 0.9f) * 3f, side * Mathf.Sin(t * 1.7f) * 2.5f);
-            tr.localScale = Vector3.one * (av.lossyScale.y * cfgBigHandSize * Mathf.Lerp(0.55f, 1f, show));
+            float st = t + (left ? 0f : 0.7f);
+            tr.position = shoulder != null ? shoulder.position : av.TransformPoint(new Vector3(side * 0.12f, 1.25f, 0f));
+            tr.rotation = av.rotation * Quaternion.Euler(Mathf.Sin(st * 1.3f) * 2.5f, Mathf.Sin(st * 0.9f) * 3f, side * Mathf.Sin(st * 1.7f) * 2.5f);
+            tr.localScale = Vector3.one * (av.lossyScale.y * cfgBigHandSize * Mathf.Lerp(0.02f, 1f, show));
+
+            Vector3 e = new Vector3(side * 0.05f, -0.24f, 0f), w = new Vector3(side * 0.08f, -0.46f, 0f), tip = new Vector3(side * 0.09f, -0.63f, 0f);
+            Vector3 oe = new Vector3(-side * 0.29f, -0.24f, 0f), otherTip = new Vector3(-side * 0.33f, -0.63f, 0f);
+            float midX = -side * 0.12f;
+            if (shoulder != null && otherShoulder != null && elbow != null && wrist != null && otherElbow != null && otherWrist != null)
+            {
+                e = tr.InverseTransformPoint(elbow.position); w = tr.InverseTransformPoint(wrist.position);
+                tip = tr.InverseTransformPoint(HandTip(anim, left, elbow, wrist));
+                oe = tr.InverseTransformPoint(otherElbow.position); otherTip = tr.InverseTransformPoint(HandTip(anim, !left, otherElbow, otherWrist));
+                midX = tr.InverseTransformPoint((shoulder.position + otherShoulder.position) * 0.5f).x;
+            }
+            // Her arm keeps its real size whatever the giant hand's size, so the wrap is given in her units.
+            float wrap = 0.062f * cfgBigHandWrap * av.lossyScale.y / tr.lossyScale.y;
+            var her = human ? PsychicHand.ReadHand(anim, left, tr) : new PsychicHand.HerHand();
+            var other = human ? PsychicHand.ReadHand(anim, !left, tr) : her;
+            her.middle = (her.middle + other.middle) * 0.5f;
+            her.low = (her.low + other.low) * 0.5f;
+            hand.UpdatePose(pose, t, Time.deltaTime, e, w, tip, oe, otherTip, midX, cfgBigHandReach, cfgBigHandFollow, wrap, her, her.ok && other.ok ? PsychicHand.HandsTogether(anim) : 0f);
             hand.AimAt(cam);
         }
 
         private bool CaptureSessionState()
         {
-            if (!sessionRestored) return false;
+            if (!sessionRestored || !startupRevealed) return false;
             bool changed = false;
             try
             {
@@ -3171,11 +3984,20 @@ namespace DandadanMatePlugin
                 if (!draggingNow && hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
                 {
                     bool belowFloor = false;
+                    bool isSittingNow = !string.IsNullOrEmpty(activeSitClipKey) ||
+                                        (whChk != null && GetField(whChk, "wasSitting") is bool cws && cws);
                     if (GetCurrentMonitorInfoEx(out RECT chkMon, out RECT chkWork, out int _))
                     {
-                        float maxAllowedY = ComputeMaxAllowedWinY(Mathf.Max(1, wr.Bottom - wr.Top), chkWork.Bottom);
-                        if ((!float.IsNaN(maxAllowedY) && wr.Top > maxAllowedY + 14f) || wr.Top > chkWork.Bottom - 200)
+                        if (wr.Top > chkWork.Bottom - 100)
+                        {
                             belowFloor = true;
+                        }
+                        else if (!isSittingNow)
+                        {
+                            float maxAllowedY = ComputeStandingMaxWinY(Mathf.Max(1, wr.Bottom - wr.Top), chkWork.Bottom);
+                            if (!float.IsNaN(maxAllowedY) && wr.Top > maxAllowedY + 14f)
+                                belowFloor = true;
+                        }
                     }
                     if (!belowFloor && (!cfgHasSavedWinPos || wr.Left != cfgSavedWinX || wr.Top != cfgSavedWinY))
                     {
@@ -3207,9 +4029,9 @@ namespace DandadanMatePlugin
                 if (sc != null)
                 {
                     float curS = 0f;
+                    var avS = GetCurrentAvatarObject();
                     if (GetField(sc, "targetSize") is float ts && ts > 0.05f) curS = ts;
-                    else if (GetField(sc, "modelRoot") is Transform mr && mr != null && mr.localScale.x > 0.05f) curS = mr.localScale.x;
-                    else if (GetCurrentAvatarObject() != null) curS = GetCurrentAvatarObject().transform.localScale.x;
+                    else if (avS != null && avS.transform.localScale.x > 0.05f) curS = avS.transform.localScale.x;
                     if (curS > 0.05f && (!cfgHasSavedScale || Mathf.Abs(curS - cfgSavedScale) > 0.005f))
                     {
                         cfgSavedScale = curS;
@@ -3235,19 +4057,73 @@ namespace DandadanMatePlugin
             return wh != null && GetField(wh, "wasDragging") is bool wd && wd;
         }
 
-        private float ComputeMaxAllowedWinY(int winH, int workBottom)
+        private static float GetCanonicalSeatY(string modelKey)
+        {
+            if (!string.IsNullOrEmpty(modelKey))
+            {
+                if (modelKey.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0) return 0.24f;
+                if (modelKey.IndexOf("Okarun_Turbo", StringComparison.OrdinalIgnoreCase) >= 0) return 1.030f;
+                if (modelKey.IndexOf("Okarun", StringComparison.OrdinalIgnoreCase) >= 0) return 0.795f;
+            }
+            return 0.876f; // Momo_00 / 01 / 02 exact Hips rest Y
+        }
+
+        private IntPtr FindTaskbarHwndForMonitor(RECT targetMon, out RECT tbRect)
+        {
+            IntPtr found = IntPtr.Zero;
+            RECT foundRect = default(RECT);
+            var cls = new System.Text.StringBuilder(64);
+            EnumWindows((hWnd, lParam) =>
+            {
+                if (!IsWindowVisible(hWnd)) return true;
+                cls.Clear();
+                if (GetClassName(hWnd, cls, cls.Capacity) <= 0) return true;
+                string cn = cls.ToString();
+                if (cn != "Shell_TrayWnd" && cn != "Shell_SecondaryTrayWnd") return true;
+                if (!GetWindowRect(hWnd, out RECT r)) return true;
+                int cx = (r.Left + r.Right) / 2;
+                int cy = (r.Top + r.Bottom) / 2;
+                if (cx >= targetMon.Left && cx <= targetMon.Right && cy >= targetMon.Top && cy <= targetMon.Bottom)
+                {
+                    found = hWnd;
+                    foundRect = r;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (found == IntPtr.Zero)
+            {
+                IntPtr primary = FindWindow("Shell_TrayWnd", null);
+                if (primary != IntPtr.Zero && GetWindowRect(primary, out RECT pr))
+                {
+                    found = primary;
+                    foundRect = pr;
+                }
+            }
+            tbRect = foundRect;
+            return found;
+        }
+
+        private bool IsUniWindowTransparent()
+        {
+            try
+            {
+                var uwc = GetUniWindowController();
+                if (uwc == null) return false;
+                var prop = uwc.GetType().GetProperty("isTransparent", BindingFlags.Public | BindingFlags.Instance);
+                if (prop != null && prop.GetValue(uwc, null) is bool t) return t;
+            }
+            catch { }
+            return false;
+        }
+
+        private float ComputeStandingMaxWinY(int winH, int workBottom)
         {
             var av = GetCurrentAvatarObject();
             var anim = GetCurrentAvatarAnimator();
             var cam = Camera.main;
             if (av == null || anim == null || cam == null) return float.NaN;
-
-            bool isSitting = cfgSavedWasSitting || !string.IsNullOrEmpty(activeSitClipKey);
-            if (isSitting)
-            {
-                string poseName = !string.IsNullOrEmpty(activeSitClipKey) ? activeSitClipKey : cfgSavedSitClipName;
-                return ComputeFallTaskbarY(av, anim, winH, workBottom, poseName, float.NaN);
-            }
 
             // Standing: keep lowest foot above workBottom
             Vector3 footWorld = av.transform.position;
@@ -3268,21 +4144,21 @@ namespace DandadanMatePlugin
             return workBottom - fromTop;
         }
 
-        private void ClampWindowAboveTaskbarFloor(string tag, bool updateSaved)
+        private void ClampStandingWindowAboveTaskbar(string tag, bool updateSaved)
         {
             IntPtr hwnd = GetUnityHwnd();
             if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT wr)) return;
             if (!GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out int mIdx)) return;
             int winW = Mathf.Max(1, wr.Right - wr.Left);
             int winH = Mathf.Max(1, wr.Bottom - wr.Top);
-            float maxWinY = ComputeMaxAllowedWinY(winH, work.Bottom);
+            float maxWinY = ComputeStandingMaxWinY(winH, work.Bottom);
             if (float.IsNaN(maxWinY)) return;
 
             if (wr.Top > maxWinY + 4f)
             {
                 int clampedY = Mathf.RoundToInt(maxWinY);
                 MoveWindow(hwnd, wr.Left, clampedY, winW, winH, true);
-                DandadanBootstrap.Log($"StartupFloorClamp[{tag}]: winY {wr.Top} -> {clampedY} (maxWinY={maxWinY:F0}, workBottom={work.Bottom}, sit={cfgSavedWasSitting || !string.IsNullOrEmpty(activeSitClipKey)})");
+                DandadanBootstrap.Log($"StandingFloorClamp[{tag}]: winY {wr.Top} -> {clampedY} (maxWinY={maxWinY:F0}, workBottom={work.Bottom})");
                 if (updateSaved)
                 {
                     cfgSavedWinY = clampedY;
@@ -3295,28 +4171,46 @@ namespace DandadanMatePlugin
             }
         }
 
-        private float ComputeFallTaskbarY(GameObject av, Animator anim, int winH, int workBottom, string poseName, float fallbackY)
+
+        // Window Y that puts a world point exactly on the taskbar's top edge
+        private static float WinYForFloor(Camera cam, Vector3 world, int winH, int workBottom)
         {
-            var cam = Camera.main;
-            if (cam == null || av == null || anim == null) return fallbackY;
-            Vector3 seatWorld = av.transform.position;
-            if (anim.isHuman)
-            {
-                Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
-                if (hips != null) seatWorld = hips.position;
-            }
-            // Shift seat point down from hip center toward actual sitting contact (~9cm * scale),
-            // plus pose-specific saved SitYOffset (negative = raise avatar -> lower targetY)
-            float sc = Mathf.Max(0.2f, av.transform.lossyScale.y);
-            float poseOff = !string.IsNullOrEmpty(poseName) ? GetSavedSitYOffset(poseName) : 0f;
-            seatWorld.y -= 0.09f * sc;
-            seatWorld.y += poseOff * sc;
-            Vector3 screenPt = cam.WorldToScreenPoint(seatWorld);
-            if (screenPt.z <= 0.01f) return fallbackY;
-            float fromTop = (cam.pixelHeight - screenPt.y) * ((float)winH / Mathf.Max(1, cam.pixelHeight));
+            float fromTop = (cam.pixelHeight - cam.WorldToScreenPoint(world).y) * winH / Mathf.Max(1, cam.pixelHeight);
             return workBottom - fromTop;
         }
 
+        private static readonly HumanBodyBones[] FallContactBones =
+        {
+            HumanBodyBones.Hips, HumanBodyBones.Head, HumanBodyBones.LeftHand, HumanBodyBones.RightHand,
+            HumanBodyBones.LeftLowerLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot,
+            HumanBodyBones.LeftToes, HumanBodyBones.RightToes
+        };
+
+        // Crossfades from whatever pose is on screen into a #COMPASS clip, without saving it as the "last animation"
+        private void PlayFallClip(Animator anim, CompassPoseClip clip, float startTime, float blend)
+        {
+            mainCompassRunner.CaptureSnapshot(anim, blend);
+            if (mainGraphActive && mainGraph.IsValid()) { mainGraph.Destroy(); mainCompassRunner.ResetCache(); }
+            mainGraphActive = false;
+            mainClipRemaining = 0f;
+            manualAnimClipName = clip.Name;
+            mainCompassRunner.Play(clip, false, startTime);
+        }
+
+        // Restarts Mate's 12 s idle timer so it does not change idles mid-recovery. index 1 = arms at the sides (male index 0 crosses the arms).
+        private void HoldMateIdle(Animator anim, int index)
+        {
+            foreach (var c in FindObjectsByType<AvatarAnimatorController>(FindObjectsSortMode.None))
+            {
+                SetField(c, "idleTimer", 0f);
+                if (index < 0) continue;
+                if (GetField(c, "idleTransitionCoroutine") is Coroutine co) c.StopCoroutine(co);
+                SetField(c, "idleState", index);
+                anim.SetFloat("IdleIndex", index);
+            }
+        }
+
+        // Falls, splats face-down on the taskbar, pushes up on arms and knees, stands up dazed. Never uses a sitting pose.
         private IEnumerator WindowFallAndSplatCo()
         {
             if (fallAnimRunning) yield break;
@@ -3324,175 +4218,361 @@ namespace DandadanMatePlugin
             var av = GetCurrentAvatarObject();
             var anim = GetCurrentAvatarAnimator();
             IntPtr hwnd = GetUnityHwnd();
+            var cam = Camera.main;
             Vector3 origScale = av != null ? av.transform.localScale : Vector3.one;
-            string prevSavedAnim = cfgLastAnimName;
-            bool prevSavedCompass = cfgLastAnimIsCompass;
+            AnimationClip flailClip = null;
+            var clips = new CompassPoseClip[2];
             try
             {
-                if (av == null || anim == null || hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT wr))
+                if (av == null || anim == null || !anim.isHuman || cam == null || hwnd == IntPtr.Zero ||
+                    !GetWindowRect(hwnd, out RECT wr) || !GetCurrentMonitorInfoEx(out RECT _, out RECT work, out _))
                     yield break;
 
-                // 1. Release window sitting + play surprised reaction voice
+                string who = GetActiveCharacterKey();
+                bool momo = who == "momo";
+                var pool = momo ? momoCompassPoses : okarunCompassPoses;
+                clips[0] = pool.FirstOrDefault(c => c.Name == (momo ? "respawn00" : "menu_herogacha00")); // hands and knees -> feet
+                clips[1] = momo ? pool.FirstOrDefault(c => c.Name == "menu_error_up00") : null;           // hunched and dazed -> upright (Okarun's version grabs his groin; his first clip already ends dazed on his feet)
+                float[] from = momo ? new[] { 0.60f, 0f } : new[] { 4.60f, 2.10f };
+                float[] to = { momo ? 2.15f : 9.20f, float.MaxValue }; // Okarun's clip crosses his arms after 9.2 s, so he leaves it with a hand on his sore neck
+
+                // 1. Let go of the window and flail
                 foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
                 {
                     if (wh != null)
                         wh.GetType().GetMethod("ForceExitWindowSitting", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.Invoke(wh, null);
                 }
-                if (cfgPlayVoiceWithAnim)
-                {
-                    string ck = GetActiveCharacterKey();
-                    if (ck == "momo") TryPlayWav("vo_hero_dm00_damage*.wav");
-                    else if (ck == "okarun" || ck == "turbo") TryPlayWav("vo_hero_do00_damage*.wav");
-                }
-
                 RefreshMateAnimClips(anim);
-                AnimationClip flailClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("DRAGGING", StringComparison.OrdinalIgnoreCase) >= 0);
-                AnimationClip splatClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("WINDOW_LAY", StringComparison.OrdinalIgnoreCase) >= 0)
-                                       ?? cachedMateClips.FirstOrDefault(c => c != null && c.name.Equals("PET_SIT_06", StringComparison.OrdinalIgnoreCase));
-                AnimationClip recoverSit = cachedMateClips.FirstOrDefault(c => c != null && c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
-                                        ?? cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("PET_SIT", StringComparison.OrdinalIgnoreCase) >= 0);
-
-                if (flailClip != null) PlayClipOnMain(flailClip, null, true);
-                cfgLastAnimName = prevSavedAnim;
-                cfgLastAnimIsCompass = prevSavedCompass;
-
-                // Set surprised / flailing expression
-                var proxy = av.GetComponentInChildren<VRM.VRMBlendShapeProxy>();
-                if (proxy != null)
+                flailClip = cachedMateClips.FirstOrDefault(c => c != null && c.name.IndexOf("DRAGGING", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (flailClip != null)
                 {
-                    proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Sorrow), 1f);
-                    proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.O), 0.9f);
+                    string prevName = cfgLastAnimName;
+                    bool prevCompass = cfgLastAnimIsCompass, prevHold = cfgLastAnimHold;
+                    PlayClipOnMain(flailClip, null, true);
+                    cfgLastAnimName = prevName;
+                    cfgLastAnimIsCompass = prevCompass;
+                    cfgLastAnimHold = prevHold;
+                    SaveConfig();
                 }
-
-                // Wait 1 frame so flail pose is active before measuring
-                yield return null;
+                yield return null; // flail pose must be on her before measuring
                 if (av == null || IsUserDraggingNow()) yield break;
 
-                int winW = wr.Right - wr.Left;
-                int winH = wr.Bottom - wr.Top;
-                int winX = wr.Left;
+                int winW = wr.Right - wr.Left, winH = wr.Bottom - wr.Top, winX = wr.Left;
                 float curY = wr.Top;
-
-                bool hasWork = GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out _);
-                float targetY = hasWork
-                    ? ComputeFallTaskbarY(av, anim, winH, work.Bottom, splatClip != null ? splatClip.name : "", curY + 280f)
-                    : curY + 280f;
-
-                if (hasWork)
+                float TouchY()
                 {
-                    DandadanBootstrap.Log($"FallTarget: work.Bottom={work.Bottom} winH={winH} targetY={targetY:F0}");
-                    if (targetY < curY + 80f)
+                    float y = float.MaxValue;
+                    foreach (var hb in FallContactBones)
                     {
-                        curY = Mathf.Max(work.Top - winH / 3, targetY - 340f);
-                        MoveWindow(hwnd, winX, Mathf.RoundToInt(curY), winW, winH, true);
+                        var b = anim.GetBoneTransform(hb);
+                        if (b != null) y = Mathf.Min(y, WinYForFloor(cam, b.position, winH, work.Bottom));
                     }
+                    return y;
                 }
+                if (TouchY() < curY + 80f) // already near the taskbar (Test Fall while standing): drop from higher up
+                    curY = Mathf.Max(work.Top - winH / 3, TouchY() - 340f);
 
-                // 2. Gravity freefall down to the taskbar
-                float vy = 120f;
-                float gravity = 4200f;
-                float fallTime = 0f;
-                while (curY < targetY && fallTime < 1.2f)
+                // 2. Free fall until any part of her touches the taskbar
+                float vy = 120f, fallTime = 0f;
+                while (fallTime < 1.2f)
                 {
                     if (av == null || IsUserDraggingNow()) yield break;
                     float dt = Mathf.Min(Time.deltaTime, 0.05f);
                     fallTime += dt;
-                    vy += gravity * dt;
-                    curY = Mathf.Min(targetY, curY + vy * dt);
+                    vy += 4200f * dt;
+                    float touchY = TouchY();
+                    curY = Mathf.Min(touchY, curY + vy * dt);
                     MoveWindow(hwnd, winX, Mathf.RoundToInt(curY), winW, winH, true);
+                    if (curY >= touchY) break;
                     yield return null;
                 }
-                MoveWindow(hwnd, winX, Mathf.RoundToInt(targetY), winW, winH, true);
+                DandadanBootstrap.Log($"Fall[{who}]: hit taskbar at winY={curY:F0} after {fallTime:F2}s");
 
-                // 3. SPLAT on taskbar! Re-measure after splat pose takes effect so she lands cleanly on taskbar top
-                if (splatClip != null) PlayClipOnMain(splatClip, null, true);
-                cfgLastAnimName = prevSavedAnim;
-                cfgLastAnimIsCompass = prevSavedCompass;
-                yield return null;
-                if (av == null || IsUserDraggingNow()) yield break;
-                if (hasWork && splatClip != null)
-                {
-                    float splatY = ComputeFallTaskbarY(av, anim, winH, work.Bottom, splatClip.name, targetY);
-                    MoveWindow(hwnd, winX, Mathf.RoundToInt(splatY), winW, winH, true);
-                }
+                mainCompassRunner.MinBodyY = 0.05f; // lets the on-the-ground frames actually reach the ground
 
-                origScale = av.transform.localScale;
-                float splatDur = 0.28f;
-                float st = 0f;
-                while (st < splatDur)
+                // 3. Impact ("ow"), then 4. arms and knees -> feet, then 5. dazed. Window eases to the standing height once.
+                if (cfgPlayVoiceWithAnim && who != "cat")
+                    TryPlayWav(momo ? "vo_hero_dm00_damage*.wav" : who == "turbo" ? "vo_hero_do00_damage*.wav" : "vo_hero_do00_reaction05_05.wav");
+                if (clips[0] == null && clips[1] == null) StopMainCustomAnim(false);
+                float land = 0f;
+                for (int s = 0; s < 2; s++)
                 {
-                    if (av == null || IsUserDraggingNow()) yield break;
-                    st += Time.deltaTime;
-                    float u = Mathf.Clamp01(st / splatDur);
-                    float squash = Mathf.Sin(u * 3.14159265f) * Mathf.Exp(-u * 1.4f);
-                    float sx = 1f + 0.28f * squash;
-                    float sy = 1f - 0.32f * squash;
-                    av.transform.localScale = new Vector3(origScale.x * sx, origScale.y * sy, origScale.z * sx);
-                    yield return null;
-                }
-                av.transform.localScale = origScale;
-
-                // Hold dizzy splat briefly on the taskbar
-                float hold = 0f;
-                while (hold < 0.75f)
-                {
-                    if (av == null || IsUserDraggingNow()) yield break;
-                    hold += Time.deltaTime;
-                    yield return null;
-                }
-
-                // 4. Recover into a neat sitting pose on the taskbar + re-align for the sit pose
-                if (proxy != null)
-                {
-                    proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.Sorrow), 0f);
-                    proxy.ImmediatelySetValue(VRM.BlendShapeKey.CreateFromPreset(VRM.BlendShapePreset.O), 0f);
-                }
-                if (recoverSit != null)
-                {
-                    PlayClipOnMain(recoverSit, null, true);
-                    yield return null;
-                    if (av != null && !IsUserDraggingNow() && hasWork)
+                    var clip = clips[s];
+                    if (clip != null) PlayFallClip(anim, clip, from[s], s == 0 ? 0.14f : 0.40f);
+                    HoldMateIdle(anim, momo ? -1 : 1);
+                    while (land < 0.30f || (clip != null && mainCompassRunner.ActiveClip == clip && mainCompassRunner.Time < to[s]))
                     {
-                        float sitY = ComputeFallTaskbarY(av, anim, winH, work.Bottom, recoverSit.name, targetY);
-                        MoveWindow(hwnd, winX, Mathf.RoundToInt(sitY), winW, winH, true);
+                        yield return null;
+                        if (av == null || IsUserDraggingNow()) yield break;
+                        if (land >= 0.30f) continue;
+                        land += Time.deltaTime;
+                        float u = Mathf.Clamp01(land / 0.14f);
+                        float floorY = WinYForFloor(cam, av.transform.position, winH, work.Bottom);
+                        MoveWindow(hwnd, winX, Mathf.RoundToInt(Mathf.Lerp(curY, floorY, u * (2f - u))), winW, winH, true);
+                        float q = Mathf.Clamp01(land / 0.28f);
+                        float squash = q < 1f ? Mathf.Sin(q * 3.14159265f) * Mathf.Exp(-q * 1.4f) : 0f;
+                        av.transform.localScale = Vector3.Scale(origScale, new Vector3(1f + 0.28f * squash, 1f - 0.32f * squash, 1f + 0.28f * squash));
                     }
+                    if (clip != null && mainCompassRunner.Active && mainCompassRunner.ActiveClip != clip) yield break; // user picked another animation
                 }
+                if (!momo && mainCompassRunner.Active) // lower the arm slowly into the normal standing pose
+                {
+                    mainCompassRunner.BeginFadeOut(anim, 1.5f);
+                    manualAnimClipName = "";
+                }
+                HoldMateIdle(anim, -1);
+                var idle = anim.GetCurrentAnimatorStateInfo(0);
+                if (!momo && idle.IsName("Idle")) anim.Play(idle.fullPathHash, 0, 0.56f); // calm stretch of that idle, past its jacket fidget
+                DandadanBootstrap.Log($"Fall[{who}]: back on feet");
             }
             finally
             {
                 if (av != null) av.transform.localScale = origScale;
+                bool ours = mainGraphActive ? flailClip != null && manualAnimClipName == flailClip.name
+                                            : mainCompassRunner.Active && Array.IndexOf(clips, mainCompassRunner.ActiveClip) >= 0;
+                if (ours) StopMainCustomAnim(false); // interrupted (picked up, model swapped)
+                mainCompassRunner.MinBodyY = 0.40f;
+                poolIdleTimer = 0f; // auto-play waits its full pause before the next animation
                 fallAnimRunning = false;
+            }
+        }
+
+        private void ApplySavedScale()
+        {
+            if (!cfgHasSavedScale || cfgSavedScale < 0.05f) return;
+            float lo = Mathf.Clamp(cfgMinAvatarScale, 0.05f, 2.9f);
+            float hi = Mathf.Clamp(cfgMaxAvatarScale, lo + 0.05f, 3.0f);
+            float safeScale = Mathf.Clamp(cfgSavedScale, lo, hi);
+            UnlockAvatarScaleLimits();
+            foreach (var sc in FindObjectsByType<AvatarScaleController>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                SetField(sc, "targetSize", safeScale);
+                if (GetField(sc, "modelRoot") is Transform mr && mr != null)
+                    mr.localScale = Vector3.one;
+                var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
+                if (sl != null) sl.SetValueWithoutNotify(safeScale);
+            }
+            var curAv = GetCurrentAvatarObject();
+            if (curAv != null)
+            {
+                if (curAv.transform.parent != null && curAv.transform.parent.name == "Model")
+                    curAv.transform.parent.localScale = Vector3.one;
+                curAv.transform.localScale = Vector3.one * safeScale;
+            }
+            var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
+            if (sliders != null)
+            {
+                var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
+                if (sl != null) sl.SetValueWithoutNotify(safeScale);
+            }
+            try
+            {
+                var slh = SaveLoadHandler.Instance;
+                if (slh != null && slh.data != null)
+                    slh.data.avatarSize = safeScale;
+            }
+            catch { }
+        }
+
+        private void InvokePinToTarget(AvatarWindowHandler wh, RECT tbRect)
+        {
+            if (wh == null) return;
+            try
+            {
+                var awhRectType = typeof(AvatarWindowHandler).GetNestedType("RECT", BindingFlags.Public | BindingFlags.NonPublic);
+                var mPin = typeof(AvatarWindowHandler).GetMethod("PinToTarget", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (awhRectType != null && mPin != null)
+                {
+                    object boxed = Activator.CreateInstance(awhRectType);
+                    awhRectType.GetField("Left").SetValue(boxed, tbRect.Left);
+                    awhRectType.GetField("Top").SetValue(boxed, tbRect.Top);
+                    awhRectType.GetField("Right").SetValue(boxed, tbRect.Right);
+                    awhRectType.GetField("Bottom").SetValue(boxed, tbRect.Bottom);
+                    mPin.Invoke(wh, new object[] { boxed });
+                }
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"InvokePinToTarget err: {ex.Message}"); }
+        }
+
+        private bool SnapAvatarToTaskbarCleanly(AvatarWindowHandler wh, Animator anim, string sitClipName, float desiredCenterX, RECT targetMon, out RECT outTbRect)
+        {
+            outTbRect = default(RECT);
+            if (wh == null || anim == null) return false;
+            try
+            {
+                IntPtr tbHwnd = FindTaskbarHwndForMonitor(targetMon, out RECT tbRect);
+                if (tbHwnd == IntPtr.Zero) return false;
+                outTbRect = tbRect;
+
+                // Ensure AvatarWindowHandler has a valid unityHWND and populated cachedWindows
+                IntPtr uHwnd = GetUnityHwnd();
+                if (uHwnd != IntPtr.Zero) SetField(wh, "unityHWND", uHwnd);
+                var mUpdateWin = typeof(AvatarWindowHandler).GetMethod("UpdateCachedWindows", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                mUpdateWin?.Invoke(wh, null);
+
+                // Resolve & play the exact saved sitting pose
+                string resolvedClipName = sitClipName;
+                if (!string.IsNullOrEmpty(sitClipName))
+                {
+                    RefreshMateAnimClips(anim);
+                    var sitClip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, sitClipName, StringComparison.OrdinalIgnoreCase))
+                               ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf(sitClipName, StringComparison.OrdinalIgnoreCase) >= 0)
+                               ?? cachedMateClips.FirstOrDefault(c => c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
+                               ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf("PET_SIT", StringComparison.OrdinalIgnoreCase) >= 0);
+                    if (sitClip != null)
+                    {
+                        PlayClipOnMain(sitClip, null, true);
+                        resolvedClipName = sitClip.name;
+                    }
+                }
+                activeSitClipKey = !string.IsNullOrEmpty(resolvedClipName) ? resolvedClipName : "PET_SIT_01";
+
+                anim.SetBool("isWindowSit", true);
+                anim.SetBool("isTaskbarSit", true);
+                var tbCtrl = FindFirstObjectByType<AvatarTaskbarController>(FindObjectsInactive.Include);
+                if (tbCtrl != null && GetField(tbCtrl, "IsSitting") is int sitHash)
+                    anim.SetBool(sitHash, true);
+                anim.Update(0f);
+
+                // Compute real local bounds via AvatarWindowHandler's own methods so GetSeatWorldCurrent() is 100% exact
+                Vector3 boundsMin = Vector3.zero;
+                Vector3 boundsSize = new Vector3(0.5f, 1.55f, 0.5f);
+                var mComb = typeof(AvatarWindowHandler).GetMethod("GetCombinedWorldBounds", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                var mToLocal = typeof(AvatarWindowHandler).GetMethod("WorldBoundsToRootLocal", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (mComb != null && mToLocal != null)
+                {
+                    object wb = mComb.Invoke(wh, null);
+                    if (wb is Bounds bWorld && mToLocal.Invoke(wh, new object[] { bWorld }) is Bounds bLocal && bLocal.size.y > 0.1f)
+                    {
+                        boundsMin = bLocal.min;
+                        boundsSize = bLocal.size;
+                    }
+                }
+
+                float canonicalSeatY = GetCanonicalSeatY(GetActiveModelKey());
+                float seatNormY = Mathf.Clamp01((canonicalSeatY - boundsMin.y) / Mathf.Max(0.0001f, boundsSize.y));
+                float poseOff = GetSavedSitYOffset(activeSitClipKey);
+
+                SetField(wh, "boundsMinSnapLocal", boundsMin);
+                SetField(wh, "boundsSizeSnapLocal", boundsSize);
+                SetField(wh, "seatLocalAtSnap", new Vector3(-0.08f, canonicalSeatY, -0.13f));
+                SetField(wh, "seatNormY", seatNormY);
+                SetField(wh, "seatCalibrated", true);
+                SetField(wh, "_postSettleRecalib", false);
+                SetField(wh, "_postSettleFrames", 0);
+                SetField(wh, "snappedHWND", tbHwnd);
+                SetField(wh, "wasSitting", true);
+                SetField(wh, "_lastSnapTopY", tbRect.Top);
+                SetField(wh, "_guard", 0);
+                SetField(wh, "_latch", 0);
+                SetField(wh, "_guardZoneActive", false);
+                SetField(wh, "_recentUnsnap", false);
+                SetField(wh, "_snapSmoothingActive", false);
+                SetField(wh, "_snapVelX", 0f);
+                SetField(wh, "_snapVelY", 0f);
+                SetField(wh, "_havePrevSnapRect", false);
+
+                float tbW = Mathf.Max(1f, tbRect.Right - tbRect.Left);
+                float snapFrac = Mathf.Clamp01((desiredCenterX - tbRect.Left) / tbW);
+                SetField(wh, "snapFraction", snapFrac);
+
+                ApplySitYOffsetDirect(poseOff);
+                SetField(wh, "windowSitYOffset", poseOff);
+
+                var mRebuild = typeof(AvatarWindowHandler).GetMethod("RebuildActiveOccluders", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                mRebuild?.Invoke(wh, null);
+                InvokePinToTarget(wh, tbRect);
+
+                RECT afterWr = default(RECT);
+                if (uHwnd != IntPtr.Zero) GetWindowRect(uHwnd, out afterWr);
+                DandadanBootstrap.Log($"SnapToTaskbarCleanly: pose='{activeSitClipKey}' tb=({tbRect.Left},{tbRect.Top},{tbRect.Right},{tbRect.Bottom}) snapFrac={snapFrac:F3} seatNormY={seatNormY:F3} bSizeY={boundsSize.y:F3} poseOff={poseOff:F3} winAfter=({afterWr.Left},{afterWr.Top},{afterWr.Right - afterWr.Left}x{afterWr.Bottom - afterWr.Top})");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                DandadanBootstrap.Log($"SnapToTaskbarCleanly err: {ex.Message}");
+                return false;
             }
         }
 
         private IEnumerator RestoreSessionDelayedCo()
         {
-            // Wait for avatar to finish spawning
+            // 1. Wait for avatar, camera, and UniWindowController transparency before positioning/revealing
             float waited = 0f;
-            while (GetCurrentAvatarObject() == null && waited < 6f)
+            while ((GetCurrentAvatarObject() == null || Camera.main == null) && waited < 6f)
             {
-                yield return new WaitForSeconds(0.25f);
-                waited += 0.25f;
+                yield return new WaitForSeconds(0.15f);
+                waited += 0.15f;
             }
-            ApplySavedSessionOnce("pass1");
-            // Re-apply after MateEngineX's own SaveLoadHandler / window init settles
-            yield return new WaitForSeconds(1.8f);
-            ApplySavedSessionOnce("pass2");
+            float transWaited = 0f;
+            while (!IsUniWindowTransparent() && transWaited < 4f)
+            {
+                yield return new WaitForSeconds(0.1f);
+                transWaited += 0.1f;
+            }
+            // Brief settle for MateEngineX SaveLoadHandler / AvatarWindowHandler.Start() / VRMLoader
+            yield return new WaitForSeconds(0.55f);
+
+            // UniWindowController is now transparent; release BootGuard's off-screen X/Y hold while keeping LWA_ALPHA=0
+            Doorstop.Entrypoint.PositioningReady = true;
+            yield return null;
+
+            var av = GetCurrentAvatarObject();
+            if (av != null)
+            {
+                // Window is alpha=0 at OS level, so keeping renderers enabled gives exact GetCombinedWorldBounds()
+                if (!avatarHidden && !hiddenByFullscreen)
+                    SetRenderersEnabled(av, true);
+                UpdateCameraHeadroom(av);
+            }
+
+            // 2. Single clean deterministic restore pass (scale -> pose -> position -> visuals)
+            RECT snappedTbRect = default(RECT);
+            bool snappedToTaskbar = ApplySavedSessionOnce("init", out snappedTbRect);
+
+            // 3. Let 2 frames run so LateUpdate (coat drape, FOV, 3D depth slice, scale) settles cleanly
+            yield return null;
+            yield return null;
+
+            // 4. Final pre-reveal sync (zero post-reveal jump!)
+            ApplySavedScale();
+            if (snappedToTaskbar)
+            {
+                var whFinal = FindFirstObjectByType<AvatarWindowHandler>(FindObjectsInactive.Include);
+                if (whFinal != null)
+                {
+                    SetField(whFinal, "_snapSmoothingActive", false);
+                    InvokePinToTarget(whFinal, snappedTbRect);
+                }
+            }
+            else if (!cfgSavedWasSitting)
+            {
+                ClampStandingWindowAboveTaskbar("preReveal", false);
+            }
+
             sessionRestored = true;
-            // Let 2 frames run so LateUpdate (coat drape, pose limits, camera FOV) settles before revealing
+            // Wait 1 rendered frame so the final posed & positioned frame is already in the backbuffer
             yield return null;
-            yield return null;
-            // Hard floor guardrail: NEVER reveal the avatar with her hips/feet below the taskbar!
-            ClampWindowAboveTaskbarFloor("preReveal", true);
+
+            // 5. REVEAL atomically: stop BootGuard and wait for it to exit before applying alpha=255 + TOPMOST
+            Doorstop.Entrypoint.StartupRevealed = true;
+            var swWait = Stopwatch.StartNew();
+            while (!Doorstop.Entrypoint.BootGuardExited && swWait.ElapsedMilliseconds < 100)
+                System.Threading.Thread.Sleep(1);
             startupRevealed = true;
-            // Bring overlay cleanly back to TOPMOST now that transparent mode, pose, scale & position are 100% ready
             IntPtr revealHwnd = GetUnityHwnd();
+            ApplyOpacity();
             if (revealHwnd != IntPtr.Zero)
                 SetWindowPos(revealHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
-            var avReveal = GetCurrentAvatarObject();
-            if (avReveal != null && !avatarHidden && !hiddenByFullscreen)
-                SetRenderersEnabled(avReveal, true);
-            // Wait 1 rendered frame so she is 100% visible on-screen before startup sound + speech bubble fire
+            try
+            {
+                var uwcRev = GetUniWindowController();
+                var tmProp = uwcRev?.GetType().GetProperty("isTopmost", BindingFlags.Public | BindingFlags.Instance);
+                if (tmProp != null && tmProp.CanWrite) tmProp.SetValue(uwcRev, true, null);
+            }
+            catch { }
+
+            // Wait 1 visible frame before startup sound + speech bubble fire
             yield return null;
             if (!cfgMuteStartupSound)
             {
@@ -3500,128 +4580,93 @@ namespace DandadanMatePlugin
                 if (!string.IsNullOrEmpty(spath) && File.Exists(spath))
                     StartCoroutine(LoadCustomStartupClipCo(spath, FindFirstObjectByType<MenuAudioHandler>(), true));
             }
-            string cams = string.Join(", ", FindObjectsByType<Camera>(FindObjectsSortMode.None).Select(c => $"{c.name}(d={c.depth},en={c.enabled})"));
-            DandadanBootstrap.Log($"Restored session: win=({cfgSavedWinX},{cfgSavedWinY}) scale={cfgSavedScale:F2} anim={cfgLastAnimName} flatHits={(flatOpacityEffect != null ? flatOpacityEffect.RenderHits : -1)} cams=[{cams}]");
+            RECT finalWr = default(RECT);
+            if (revealHwnd != IntPtr.Zero) GetWindowRect(revealHwnd, out finalWr);
+            var whLog = FindFirstObjectByType<AvatarWindowHandler>(FindObjectsInactive.Include);
+            object wsLog = whLog != null ? GetField(whLog, "wasSitting") : null;
+            DandadanBootstrap.Log($"StartupReveal OK: trans={IsUniWindowTransparent()} win=({finalWr.Left},{finalWr.Top},{finalWr.Right - finalWr.Left}x{finalWr.Bottom - finalWr.Top}) scale={cfgSavedScale:F3} sit={cfgSavedWasSitting} ws={wsLog} pose='{activeSitClipKey}'");
         }
 
-        private void ApplySavedSessionOnce(string tag)
+        private bool ApplySavedSessionOnce(string tag, out RECT snappedTbRect)
         {
+            snappedTbRect = default(RECT);
+            bool snappedToTaskbar = false;
             try
             {
-                if (cfgHasSavedAnchor || cfgHasSavedWinPos)
+                // Always sync scale first so seat/foot projections use the exact final scale
+                ApplySavedScale();
+
+                // Resolve target monitor and desired horizontal center X
+                var monInfos = new List<MONITORINFO>();
+                EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hm, IntPtr hdc, ref RECT r, IntPtr d) =>
                 {
-                    IntPtr hwnd = GetUnityHwnd();
-                    if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
+                    var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                    if (GetMonitorInfo(hm, ref mi)) monInfos.Add(mi);
+                    return true;
+                }, IntPtr.Zero);
+
+                RECT targetMon = default(RECT);
+                RECT targetWork = default(RECT);
+                bool hasMon = monInfos.Count > 0;
+                if (hasMon)
+                {
+                    int idx = Mathf.Clamp(cfgSavedMonIndex, 0, monInfos.Count - 1);
+                    targetMon = monInfos[idx].rcMonitor;
+                    targetWork = monInfos[idx].rcWork;
+                }
+
+                IntPtr hwnd = GetUnityHwnd();
+                int winW = 1024, winH = 1024;
+                float desiredCenterX = 960f;
+                if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT wr))
+                {
+                    winW = Mathf.Max(1, wr.Right - wr.Left);
+                    winH = Mathf.Max(1, wr.Bottom - wr.Top);
+                    desiredCenterX = wr.Left + winW * 0.5f;
+                }
+                if (hasMon && cfgHasSavedAnchor)
+                {
+                    int workW = Mathf.Max(1, targetWork.Right - targetWork.Left);
+                    desiredCenterX = targetWork.Left + cfgSavedAnchorX * workW;
+                }
+                else if (cfgHasSavedWinPos)
+                {
+                    desiredCenterX = cfgSavedWinX + winW * 0.5f;
+                }
+
+                // Restore sitting directly via AvatarWindowHandler's own taskbar snap & PinToTarget (zero tug-of-war!)
+                if (cfgSavedWasSitting && !mainCompassRunner.Active && !mainGraphActive && hasMon)
+                {
+                    var anim = GetCurrentAvatarAnimator();
+                    var wh = FindFirstObjectByType<AvatarWindowHandler>(FindObjectsInactive.Include);
+                    if (wh != null && anim != null)
                     {
-                        int w = wr.Right - wr.Left;
-                        int h = wr.Bottom - wr.Top;
-                        if (w > 100 && h > 100)
-                        {
-                            int targetX = cfgSavedWinX;
-                            int targetY = cfgSavedWinY;
-                            if (cfgHasSavedAnchor)
-                            {
-                                var mons = new List<RECT>();
-                                EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hm, IntPtr hdc, ref RECT r, IntPtr d) =>
-                                {
-                                    var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
-                                    if (GetMonitorInfo(hm, ref mi)) mons.Add(mi.rcWork);
-                                    else mons.Add(r);
-                                    return true;
-                                }, IntPtr.Zero);
-                                if (mons.Count > 0)
-                                {
-                                    int idx = Mathf.Clamp(cfgSavedMonIndex, 0, mons.Count - 1);
-                                    RECT work = mons[idx];
-                                    int workW = Mathf.Max(1, work.Right - work.Left);
-                                    int workH = Mathf.Max(1, work.Bottom - work.Top);
-                                    targetX = Mathf.RoundToInt(work.Left + cfgSavedAnchorX * workW - w * 0.5f);
-                                    int targetBottom = Mathf.RoundToInt(work.Bottom - cfgSavedAnchorBottom * workH);
-                                    targetY = targetBottom - h;
-                                    // Always keep avatar center visible on the TARGET monitor's work area!
-                                    int minX = work.Left + 100 - w / 2;
-                                    int maxX = work.Right - 100 - w / 2;
-                                    int minY = work.Top - 80;
-                                    int maxY = work.Top + 60;
-                                    targetX = Mathf.Clamp(targetX, minX, maxX);
-                                    targetY = Mathf.Clamp(targetY, minY, maxY);
-                                }
-                            }
-                            bool ok = MoveWindow(hwnd, targetX, targetY, w, h, true);
-                            GetWindowRect(hwnd, out RECT after);
-                            DandadanBootstrap.Log($"RestoreWin[{tag}]: res={GetResolutionProfileKey()} before=({wr.Left},{wr.Top},{w}x{h}) req=({targetX},{targetY}) ok={ok} after=({after.Left},{after.Top})");
-                        }
+                        snappedToTaskbar = SnapAvatarToTaskbarCleanly(wh, anim, cfgSavedSitClipName, desiredCenterX, targetMon, out snappedTbRect);
                     }
                 }
-                if (cfgHasSavedScale && cfgSavedScale >= 0.05f)
+
+                // Standing (or fallback if taskbar snap unavailable): restore saved window X/Y cleanly
+                if (!snappedToTaskbar && (cfgHasSavedAnchor || cfgHasSavedWinPos) && hwnd != IntPtr.Zero && winW > 100 && winH > 100)
                 {
-                    float lo = Mathf.Clamp(cfgMinAvatarScale, 0.05f, 2.9f);
-                    float hi = Mathf.Clamp(cfgMaxAvatarScale, lo + 0.05f, 3.0f);
-                    float safeScale = Mathf.Clamp(cfgSavedScale, lo, hi);
-                    UnlockAvatarScaleLimits();
-                    foreach (var sc in FindObjectsByType<AvatarScaleController>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                    int targetX = cfgSavedWinX;
+                    int targetY = cfgSavedWinY;
+                    if (cfgHasSavedAnchor && hasMon)
                     {
-                        SetField(sc, "targetSize", safeScale);
-                        if (GetField(sc, "modelRoot") is Transform mr && mr != null)
-                            mr.localScale = Vector3.one * safeScale;
-                        if (GetField(sc, "currentModel") is GameObject cm && cm != null && cm.transform != (GetField(sc, "modelRoot") as Transform))
-                            cm.transform.localScale = Vector3.one;
-                        var sl = GetField(sc, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                        if (sl != null) sl.SetValueWithoutNotify(safeScale);
+                        int workW = Mathf.Max(1, targetWork.Right - targetWork.Left);
+                        int workH = Mathf.Max(1, targetWork.Bottom - targetWork.Top);
+                        targetX = Mathf.RoundToInt(targetWork.Left + cfgSavedAnchorX * workW - winW * 0.5f);
+                        int targetBottom = Mathf.RoundToInt(targetWork.Bottom - cfgSavedAnchorBottom * workH);
+                        targetY = targetBottom - winH;
+                        int minX = targetWork.Left + 100 - winW / 2;
+                        int maxX = targetWork.Right - 100 - winW / 2;
+                        int minY = targetWork.Top - 200;
+                        int maxY = targetWork.Bottom - 200;
+                        targetX = Mathf.Clamp(targetX, minX, maxX);
+                        targetY = Mathf.Clamp(targetY, minY, maxY);
                     }
-                    var sliders = FindFirstObjectByType<SettingsHandlerSliders>(FindObjectsInactive.Include);
-                    if (sliders != null)
-                    {
-                        var sl = GetField(sliders, "avatarSizeSlider") as UnityEngine.UI.Slider;
-                        if (sl != null) sl.SetValueWithoutNotify(safeScale);
-                    }
-                    // Also sync MateEngineX's own SaveLoadHandler.Instance.data.avatarSize so its delayed
-                    // ApplyAllSettingsToAllAvatars() (~1-2s after startup) never pops the avatar bigger!
-                    try
-                    {
-                        var slh = SaveLoadHandler.Instance;
-                        if (slh != null && slh.data != null)
-                            slh.data.avatarSize = safeScale;
-                    }
-                    catch { }
-                }
-                // Restore sitting state if avatar was sitting before restart
-                if (cfgSavedWasSitting && !mainCompassRunner.Active && !mainGraphActive)
-                {
-                    try
-                    {
-                        var anim = GetCurrentAvatarAnimator();
-                        var wh = FindFirstObjectByType<AvatarWindowHandler>(FindObjectsInactive.Include);
-                        if (wh != null)
-                        {
-                            var mSnap = typeof(AvatarWindowHandler).GetMethod("TrySnap", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                            if (mSnap != null && mSnap.GetParameters().Length == 0)
-                                mSnap.Invoke(wh, null);
-                        }
-                        if (anim != null && string.IsNullOrEmpty(GetActiveSitClipKey(anim)))
-                        {
-                            var tb = FindFirstObjectByType<AvatarTaskbarController>(FindObjectsInactive.Include);
-                            if (tb != null && GetField(tb, "IsSitting") is int sitHash)
-                                anim.SetBool(sitHash, true);
-                            if (!string.IsNullOrEmpty(cfgSavedSitClipName))
-                            {
-                                RefreshMateAnimClips(anim);
-                                var sitClip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgSavedSitClipName, StringComparison.OrdinalIgnoreCase))
-                                           ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf(cfgSavedSitClipName, StringComparison.OrdinalIgnoreCase) >= 0)
-                                           ?? cachedMateClips.FirstOrDefault(c => c.name.Equals("PET_SIT_01", StringComparison.OrdinalIgnoreCase))
-                                           ?? cachedMateClips.FirstOrDefault(c => c.name.IndexOf("PET_SIT", StringComparison.OrdinalIgnoreCase) >= 0);
-                                DandadanBootstrap.Log($"RestoreSit[{tag}]: req='{cfgSavedSitClipName}' resolved='{(sitClip != null ? sitClip.name : "null")}' clipsCount={cachedMateClips.Count}");
-                                if (sitClip != null)
-                                {
-                                    PlayClipOnMain(sitClip, null, true);
-                                    activeSitClipKey = sitClip.name;
-                                }
-                            }
-                        }
-                        if (!string.IsNullOrEmpty(cfgSavedSitClipName))
-                            ApplySitYOffsetDirect(GetSavedSitYOffset(cfgSavedSitClipName));
-                    }
-                    catch (Exception sex) { DandadanBootstrap.Log($"RestoreSit error: {sex.Message}"); }
+                    bool ok = MoveWindow(hwnd, targetX, targetY, winW, winH, true);
+                    GetWindowRect(hwnd, out RECT after);
+                    DandadanBootstrap.Log($"RestoreWin[{tag}]: res={GetResolutionProfileKey()} req=({targetX},{targetY}) ok={ok} after=({after.Left},{after.Top},{winW}x{winH})");
                 }
 
                 // Re-apply visual settings after MateEngineX finishes spawning/initializing the avatar
@@ -3630,29 +4675,34 @@ namespace DandadanMatePlugin
                 ApplyRimLight();
                 ApplyGlassesShaderFix();
                 ApplyOpacity();
-                if (cfgAutoAnimMode == 2 && !string.IsNullOrEmpty(cfgLockedAnimName))
+
+                if (!snappedToTaskbar)
                 {
-                    if (!mainCompassRunner.Active && !mainGraphActive)
-                        ApplyLockedAnimation();
-                }
-                else if (cfgAutoAnimMode == 0 && !string.IsNullOrEmpty(cfgLastAnimName) && cfgLastAnimHold && !mainCompassRunner.Active && !mainGraphActive)
-                {
-                    if (cfgLastAnimIsCompass)
+                    if (cfgAutoAnimMode == 2 && !string.IsNullOrEmpty(cfgLockedAnimName))
                     {
-                        var pool = cfgLastAnimOkarun ? okarunCompassPoses : momoCompassPoses;
-                        var clip = pool.FirstOrDefault(c => string.Equals(c.Name, cfgLastAnimName, StringComparison.OrdinalIgnoreCase));
-                        if (clip != null) PlayCompassPose(clip, null, true);
+                        if (!mainCompassRunner.Active && !mainGraphActive)
+                            ApplyLockedAnimation();
                     }
-                    else
+                    else if (cfgAutoAnimMode == 0 && !string.IsNullOrEmpty(cfgLastAnimName) && cfgLastAnimHold && !mainCompassRunner.Active && !mainGraphActive)
                     {
-                        var anim = GetCurrentAvatarAnimator();
-                        RefreshMateAnimClips(anim);
-                        var clip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgLastAnimName, StringComparison.OrdinalIgnoreCase));
-                        if (clip != null) PlayClipOnMain(clip, null, true);
+                        if (cfgLastAnimIsCompass)
+                        {
+                            var pool = cfgLastAnimOkarun ? okarunCompassPoses : momoCompassPoses;
+                            var clip = pool.FirstOrDefault(c => string.Equals(c.Name, cfgLastAnimName, StringComparison.OrdinalIgnoreCase));
+                            if (clip != null) PlayCompassPose(clip, null, true);
+                        }
+                        else
+                        {
+                            var anim = GetCurrentAvatarAnimator();
+                            RefreshMateAnimClips(anim);
+                            var clip = cachedMateClips.FirstOrDefault(c => string.Equals(c.name, cfgLastAnimName, StringComparison.OrdinalIgnoreCase));
+                            if (clip != null) PlayClipOnMain(clip, null, true);
+                        }
                     }
                 }
             }
             catch (Exception ex) { DandadanBootstrap.Log($"ApplySavedSessionOnce error: {ex.Message}"); }
+            return snappedToTaskbar;
         }
 
         private void LockCurrentAnimation()
@@ -3754,6 +4804,7 @@ namespace DandadanMatePlugin
                     using (var importer = new VRMImporterContext(vrmData))
                     {
                         tandemInstance = await importer.LoadAsync(new ImmediateCaller());
+                        HideSpareMaskParts(tandemInstance.Root);
                         tandemInstance.ShowMeshes();
                     }
                     tandemCompassRunner.ResetCache();
@@ -3866,6 +4917,35 @@ namespace DandadanMatePlugin
 
         private static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
+        // Turbo Okarun's file holds two masks: the full one and a one-sided spare the game keeps shrunk to nothing.
+        // The model converter dropped that shrink, so his right side wore both and looked bigger.
+        private static void HideSpareMaskParts(GameObject root)
+        {
+            foreach (var t in root.GetComponentsInChildren<Transform>(true))
+                if (t.name == "Mask_half_1" || t.name == "Glasses_MaskOff") t.localScale = Vector3.zero;
+        }
+
+        private void HandleAvatarSwapped(GameObject currAvatar)
+        {
+            if (currAvatar == null || currAvatar == lastTrackedAvatar) return;
+            lastTrackedAvatar = currAvatar;
+            StopMainCustomAnim();
+            mainCompassRunner.ResetCache();
+            HideSpareMaskParts(currAvatar);
+            string charKey = GetActiveCharacterKey();
+            compassAnimCharOkarun = (charKey == "okarun" || charKey == "turbo");
+            ApplyShadowSettings();
+            ApplyColorCorrection();
+            ApplyRimLight();
+            ApplyGlassesShaderFix();
+            ApplyOpacity();
+            ApplyBakedAO(true);
+            UnlockAvatarScaleLimits();
+            CheckAutoHusbandoFromSettings();
+            EnsureHipsAliasBone(currAvatar);
+            if (avatarHidden) SetRenderersEnabled(currAvatar, false);
+        }
+
         private void Update()
         {
             if (!trayHooked) HookSystemTray();
@@ -3873,21 +4953,7 @@ namespace DandadanMatePlugin
             // Detect avatar swap cleanly without Harmony
             var currAvatar = GetCurrentAvatarObject();
             if (currAvatar != null) UpdateCameraHeadroom(currAvatar);
-            if (currAvatar != null && currAvatar != lastTrackedAvatar)
-            {
-                lastTrackedAvatar = currAvatar;
-                mainCompassRunner.ResetCache();
-                ApplyShadowSettings();
-                ApplyColorCorrection();
-                ApplyRimLight();
-                ApplyGlassesShaderFix();
-                ApplyOpacity();
-                ApplyBakedAO();
-                UnlockAvatarScaleLimits();
-                CheckAutoHusbandoFromSettings();
-                EnsureHipsAliasBone(currAvatar);
-                if (avatarHidden) SetRenderersEnabled(currAvatar, false);
-            }
+            HandleAvatarSwapped(currAvatar);
 
             // Auto-hide when a browser video (YouTube/Twitch/etc.) or app goes true fullscreen on the SAME monitor
             fullscreenCheckTimer -= Time.deltaTime;
@@ -3945,32 +5011,36 @@ namespace DandadanMatePlugin
             }
             SetAvatarDragBlocked(overMenu, currAvatar);
 
-            // Global hotkeys (gated by cfgEnableGlobalHotkeys)
-            if (cfgEnableGlobalHotkeys)
+            // Hotkey rebinding capture takes priority over normal global hotkeys
+            if (capturingHotkey != null)
             {
-                bool ctrlAlt = IsKeyDown(VK_CONTROL) && IsKeyDown(VK_MENU);
-                bool comboM = ctrlAlt && IsKeyDown(VK_M);
-                bool comboH = ctrlAlt && IsKeyDown(VK_V);
-                bool comboF = ctrlAlt && IsKeyDown(VK_F);
-                bool comboN = ctrlAlt && IsKeyDown(VK_N);
-                bool comboR = ctrlAlt && IsKeyDown(VK_R);
-                bool comboA = ctrlAlt && IsKeyDown(VK_A);
-                if (comboM && !prevComboM) showWindow = !showWindow;
-                if (comboH && !prevComboH) ToggleHideAvatar();
-                if (comboF && !prevComboF) ToggleFreezeFrame();
-                if (comboN && !prevComboN) MoveToNextMonitor();
-                if (comboR && !prevComboR) RestartApp();
-                if (comboA && !prevComboA) CycleNextAnimation();
-                prevComboM = comboM;
-                prevComboH = comboH;
-                prevComboF = comboF;
-                prevComboN = comboN;
-                prevComboR = comboR;
-                prevComboA = comboA;
+                PollHotkeyCapture();
+                foreach (var hk in GetAllHotkeys()) hk.PrevDown = false;
+            }
+            else if (cfgEnableGlobalHotkeys && DateTime.UtcNow.Ticks >= hotkeySuppressUntilTicks)
+            {
+                bool downM = hkMenu.IsPressedNow();
+                bool downH = hkHide.IsPressedNow();
+                bool downF = hkFreeze.IsPressedNow();
+                bool downN = hkNextMon.IsPressedNow();
+                bool downR = hkRestart.IsPressedNow();
+                bool downA = hkCycleAnim.IsPressedNow();
+                if (downM && !hkMenu.PrevDown) showWindow = !showWindow;
+                if (downH && !hkHide.PrevDown) ToggleHideAvatar();
+                if (downF && !hkFreeze.PrevDown) ToggleFreezeFrame();
+                if (downN && !hkNextMon.PrevDown) MoveToNextMonitor();
+                if (downR && !hkRestart.PrevDown) RestartApp();
+                if (downA && !hkCycleAnim.PrevDown) CycleNextAnimation();
+                hkMenu.PrevDown = downM;
+                hkHide.PrevDown = downH;
+                hkFreeze.PrevDown = downF;
+                hkNextMon.PrevDown = downN;
+                hkRestart.PrevDown = downR;
+                hkCycleAnim.PrevDown = downA;
             }
             else
             {
-                prevComboM = prevComboH = prevComboF = prevComboN = prevComboR = prevComboA = false;
+                foreach (var hk in GetAllHotkeys()) hk.PrevDown = hk.IsPressedNow();
             }
 
             if (mainGraphActive)
@@ -4062,7 +5132,7 @@ namespace DandadanMatePlugin
                     {
                         var pick = uniquePool[UnityEngine.Random.Range(0, uniquePool.Count)];
                         lastPoolAnimName = pick.Name;
-                        string wavPat = male ? "vo_hero_do00_reaction*.wav" : "vo_hero_dm00_reaction*.wav";
+                        string wavPat = GetVoicePatternForCompassAnim(pick.Name, male);
                         PlayCompassPose(pick, wavPat, false);
                     }
                 }
@@ -4177,12 +5247,6 @@ namespace DandadanMatePlugin
                 var wh = FindFirstObjectByType<AvatarWindowHandler>();
                 if (wh != null && GetField(wh, "wasSitting") is bool ws && ws)
                     isSitting = true;
-                if (!isSitting)
-                {
-                    var tb = FindFirstObjectByType<AvatarTaskbarController>();
-                    if (tb != null && GetField(tb, "IsSitting") is int h && anim.GetBool(h))
-                        isSitting = true;
-                }
 
                 // Read actual active Animator clip name
                 string clipName = "";
@@ -4206,8 +5270,7 @@ namespace DandadanMatePlugin
                     isSitting = true;
                 else if (!string.IsNullOrEmpty(clipName))
                 {
-                    // If the active clip is explicitly a standing/idle/dance/walk/drag clip,
-                    // don't let a stale IsSitting/wasSitting flag keep the 3D taskbar Z-depth quad alive!
+                    // Standing/idle/action clips are NOT sitting unless AvatarWindowHandler is actively snapped (wasSitting=true)
                     if (clipName.IndexOf("idle", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         clipName.IndexOf("stand", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         clipName.IndexOf("dance", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -4273,6 +5336,25 @@ namespace DandadanMatePlugin
             return 48f;
         }
 
+        private float lastSeatTopPx = -1f;
+
+        // Top edge of the app window she sits on, in pixels from the bottom of the overlay
+        private float GetSeatWindowTopPx(float fallback)
+        {
+            var whSurf = GetCachedWh();
+            IntPtr uHwnd = GetUnityHwnd();
+            if (whSurf != null && uHwnd != IntPtr.Zero &&
+                GetField(whSurf, "snappedHWND") is IntPtr sh && sh != IntPtr.Zero &&
+                GetWindowRect(sh, out RECT sr) && GetWindowRect(uHwnd, out RECT uwr))
+            {
+                // Maximized or minimized: the edge leaps off her seat a few frames before she falls, and would hide her whole body
+                if (lastSeatTopPx > 0f && (IsZoomed(sh) || IsIconic(sh))) return lastSeatTopPx;
+                float px = (uwr.Bottom - sr.Top) * (float)Screen.height / Mathf.Max(1, uwr.Bottom - uwr.Top);
+                if (px > 2f) return lastSeatTopPx = Mathf.Clamp(px, 2f, Screen.height);
+            }
+            return fallback;
+        }
+
         private float GetCurrentMonitorTaskbarPixels()
         {
             try
@@ -4325,8 +5407,8 @@ namespace DandadanMatePlugin
                 origScreenHeight = Screen.height;
             }
 
-            // --- Phase 1: expand transparent window to full monitor height (once) ---
-            if (!expandedWindowHeight && sessionRestored && origScreenHeight > 200)
+            // --- Phase 1: expand transparent window to full monitor height (once, BEFORE startup reveal) ---
+            if (!expandedWindowHeight && !startupRevealed && origScreenHeight > 200)
             {
                 expandedWindowHeight = true;
                 IntPtr hwnd = GetUnityHwnd();
@@ -4382,12 +5464,178 @@ namespace DandadanMatePlugin
         private float smoothCoatPitchL = 0f;
         private float smoothCoatPitchR = 0f;
 
+        private int ikFootAvatarId = 0;
+        private int ikLastStateHash = 0;
+        private bool footPlantedL = false;
+        private bool footPlantedR = false;
+        private Vector3 footAnchorLocalL = Vector3.zero;
+        private Vector3 footAnchorLocalR = Vector3.zero;
+        private float footPlantWeightL = 0f;
+        private float footPlantWeightR = 0f;
+        private Vector3 ikPrevHipsFwd = Vector3.forward;
+        private float ikSmoothYawRate = 0f;
+
+        // Live IK debug telemetry (drawn by DrawIKDebugOverlay when cfgShowIKDebugLines is ON)
+        private AvatarWindowHandler _cachedWh = null;
+        private AvatarAnimatorController _cachedAnimCtrl = null;
+        private AvatarTaskbarController _cachedTbCtrl = null;
+        private AvatarWindowHandler GetCachedWh() => _cachedWh != null ? _cachedWh : (_cachedWh = FindFirstObjectByType<AvatarWindowHandler>());
+        private AvatarAnimatorController GetCachedAnimCtrl() => _cachedAnimCtrl != null ? _cachedAnimCtrl : (_cachedAnimCtrl = FindFirstObjectByType<AvatarAnimatorController>());
+        private AvatarTaskbarController GetCachedTbCtrl() => _cachedTbCtrl != null ? _cachedTbCtrl : (_cachedTbCtrl = FindFirstObjectByType<AvatarTaskbarController>());
+
+        private bool cfgShowStandPulse = true;
+        private bool prevStandDetected = false;
+        private bool prevDragForPulse = false;
+        private int prevPulseWinX = 0, prevPulseWinY = 0;
+        private float winMovedPulseTimer = 0f;
+        private float standPulseTimer = 0f;
+        private const float StandPulseDuration = 1.10f;
+        private Texture2D standPulseTex = null;
+        private AvatarWindowHandler cachedWhPulse = null;
+
+        private bool ikDbgValid = false;
+        private bool ikDbgLoggedOnce = false;
+        private bool ikErrLoggedOnce = false;
+        private int ikRunFrameCount = 0;
+        private float ikFloorBiasPx = 0f;
+        private float ikDbgFloorWorldY = 0f;
+        private Vector3 ikDbgAvatarPos = Vector3.zero;
+        private Vector3 ikDbgSoleL = Vector3.zero;
+        private Vector3 ikDbgSoleR = Vector3.zero;
+        private Vector3 ikDbgAnchorWorldL = Vector3.zero;
+        private Vector3 ikDbgAnchorWorldR = Vector3.zero;
+        private float ikDbgMeshMinY = 0f;
+        private Texture2D ikDbgWhiteTex = null;
+
+        private float GetTaskbarFloorWorldY(GameObject currAvatar)
+        {
+            var cam = Camera.main;
+            IntPtr hwnd = GetUnityHwnd();
+            if (cam != null && currAvatar != null && hwnd != IntPtr.Zero &&
+                GetWindowRect(hwnd, out RECT wr) &&
+                GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out int _))
+            {
+                int winH = Mathf.Max(1, wr.Bottom - wr.Top);
+                float tbScreenY = (wr.Bottom - work.Bottom) * ((float)Screen.height / winH) + ikFloorBiasPx;
+                Vector3 avPos = currAvatar.transform.position;
+                // Exact binary search solving WorldToScreenPoint(avPos.x, y, avPos.z).y == tbScreenY
+                // Guarantees FL == TB to <0.05px regardless of camera pitch, FOV, or viewport!
+                float lo = avPos.y - 3.0f;
+                float hi = avPos.y + 3.0f;
+                for (int i = 0; i < 16; i++)
+                {
+                    float mid = 0.5f * (lo + hi);
+                    float sy = cam.WorldToScreenPoint(new Vector3(avPos.x, mid, avPos.z)).y;
+                    if (sy < tbScreenY) lo = mid;
+                    else hi = mid;
+                }
+                return 0.5f * (lo + hi);
+            }
+            return currAvatar != null ? currAvatar.transform.position.y : 0f;
+        }
+
+        private static float GetAvatarLowestMeshY(GameObject currAvatar)
+        {
+            float minY = float.PositiveInfinity;
+            if (currAvatar == null) return minY;
+            foreach (var smr in currAvatar.GetComponentsInChildren<SkinnedMeshRenderer>())
+            {
+                if (smr != null && smr.enabled)
+                {
+                    smr.updateWhenOffscreen = true;
+                    if (smr.bounds.size.sqrMagnitude > 0.0001f && smr.bounds.min.y < minY)
+                        minY = smr.bounds.min.y;
+                }
+            }
+            return minY;
+        }
+
+        private int footSizeAvatarId = 0;
+        private float footAnkle = 0.102f, footToe = 0.014f, footGap = 0.155f;
+
+        // Reads ankle/toe height above the ground from the model's rest pose. -0.008/-0.014 are Momo's hand-tuned values minus her rest heights.
+        private void MeasureFootSize(GameObject av, Transform hips, Transform foot, Transform toes)
+        {
+            float ankle = float.NaN, toe = float.NaN, hip = float.NaN;
+            foreach (var smr in av.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (smr == null || smr.sharedMesh == null) continue;
+                var bones = smr.bones;
+                var binds = smr.sharedMesh.bindposes;
+                for (int i = 0; i < bones.Length && i < binds.Length; i++)
+                {
+                    if (bones[i] == null) continue;
+                    if (bones[i] == foot) ankle = binds[i].inverse.m13;
+                    else if (bones[i] == toes) toe = binds[i].inverse.m13;
+                    else if (bones[i] == hips) hip = binds[i].inverse.m13;
+                }
+            }
+            if (ankle > 0f && ankle < 0.3f) footAnkle = Mathf.Max(0f, ankle - 0.008f);
+            if (toe > 0f && toe < 0.3f) footToe = Mathf.Max(0f, toe - 0.014f);
+            if (hip > 0f && hip < 0.5f) footGap = 0.155f * hip / 0.876f; // tiny models (cat) can't stand 15 cm wide
+            DandadanBootstrap.Log($"FootSize: rest ankle={ankle:F3} toe={toe:F3} hips={hip:F3} -> ankle={footAnkle:F3} toe={footToe:F3} gap={footGap:F3}");
+        }
+
+        private float footStanceAge = 9f; // seconds since the pose changed; for the first 1.2 s planted feet move to the new stance
+        private float footIkEase = 1f; // 0 while falling, back to 1 over half a second
+        private static readonly HumanBodyBones[] FootIkBones =
+        {
+            HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, HumanBodyBones.LeftToes,
+            HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot, HumanBodyBones.RightToes
+        };
+
         private void ApplyAutoFootFloorIK(GameObject currAvatar, Animator anim)
         {
-            if (currAvatar == null || anim == null || !anim.isHuman) return;
-            float floorY = currAvatar.transform.position.y;
-            float sc = Mathf.Max(0.2f, currAvatar.transform.lossyScale.y);
+            if (currAvatar == null || anim == null || !anim.isHuman || avatarHidden || hiddenByFullscreen) return;
             Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            // Skip standing floor IK whenever the avatar is lying down / horizontal / inverted
+            Transform chestOrSpine = anim.GetBoneTransform(HumanBodyBones.Chest) ?? anim.GetBoneTransform(HumanBodyBones.Spine);
+            if (hips != null && chestOrSpine != null)
+            {
+                Vector3 torsoUp = chestOrSpine.position - hips.position;
+                if (torsoUp.sqrMagnitude > 1e-5f && torsoUp.normalized.y < 0.65f)
+                {
+                    footPlantedL = false;
+                    footPlantedR = false;
+                    footPlantWeightL = 0f;
+                    footPlantWeightR = 0f;
+                    return;
+                }
+            }
+            float tbFloorY = GetTaskbarFloorWorldY(currAvatar);
+            float floorY = Mathf.Max(currAvatar.transform.position.y, tbFloorY);
+            float sc = Mathf.Max(0.2f, currAvatar.transform.lossyScale.y);
+
+            int avId = currAvatar.GetInstanceID();
+            string curClipTag = "";
+            if (mainCompassRunner.Active)
+            {
+                curClipTag = manualAnimClipName ?? "";
+            }
+            else
+            {
+                var cInfos = anim.GetCurrentAnimatorClipInfo(0);
+                if (cInfos != null && cInfos.Length > 0 && cInfos[0].clip != null)
+                    curClipTag = cInfos[0].clip.name;
+            }
+            int stateHash = anim.GetCurrentAnimatorStateInfo(0).fullPathHash ^ curClipTag.GetHashCode();
+            bool inTransition = anim.IsInTransition(0);
+            if (avId != ikFootAvatarId)
+            {
+                ikFootAvatarId = avId;
+                ikLastStateHash = stateHash;
+                footPlantedL = false;
+                footPlantedR = false;
+                footPlantWeightL = 0f;
+                footPlantWeightR = 0f;
+            }
+            else if (stateHash != ikLastStateHash || inTransition)
+            {
+                // New pose, new stance: planted feet glide there (see ComputeFootIKTarget) instead of jumping
+                ikLastStateHash = stateHash;
+                if (footStanceAge > 1.2f) footStanceAge = 0f;
+            }
+
             // Use hips forward (projected flat) so turning sideways/spinning in #COMPASS anims never twists her ankles!
             Vector3 refFwd = (hips != null) ? hips.forward : currAvatar.transform.forward;
             refFwd.y = 0f;
@@ -4395,31 +5643,53 @@ namespace DandadanMatePlugin
             refFwd.y = 0f;
             if (refFwd.sqrMagnitude > 1e-5f) refFwd.Normalize();
 
+            // Measure smooth hips yaw rate (deg/s) so fast twirls/spins release planted-foot anchors instead of spazzing!
+            float dtIk = Mathf.Clamp(Time.deltaTime, 0.001f, 0.05f);
+            footStanceAge += dtIk;
+            float yawDeltaDeg = 0f;
+            if (ikPrevHipsFwd.sqrMagnitude > 1e-5f && refFwd.sqrMagnitude > 1e-5f)
+            {
+                float dotFwd = Mathf.Clamp(Vector3.Dot(ikPrevHipsFwd, refFwd), -1f, 1f);
+                yawDeltaDeg = Mathf.Acos(dotFwd) * 57.2957795f;
+            }
+            ikPrevHipsFwd = refFwd;
+            float instYawRate = yawDeltaDeg / dtIk;
+            ikSmoothYawRate = Mathf.Lerp(ikSmoothYawRate, instYawRate, Mathf.Clamp01(dtIk * 12f));
+            // 1.0 when calm/standing, smoothly fades to 0.0 during fast spins/twirls (>55 deg/s)
+            float spinCalmW = 1f - Mathf.InverseLerp(35f, 95f, ikSmoothYawRate);
+
+            Transform lu = anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+            Transform ll = anim.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
             Transform lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
             Transform lt = anim.GetBoneTransform(HumanBodyBones.LeftToes);
+
+            Transform ru = anim.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+            Transform rl = anim.GetBoneTransform(HumanBodyBones.RightLowerLeg);
             Transform rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
             Transform rt = anim.GetBoneTransform(HumanBodyBones.RightToes);
 
-            SolveSingleFootFloorIK(lf, lt, rf, floorY, sc, refFwd);
-            SolveSingleFootFloorIK(rf, rt, lf, floorY, sc, refFwd);
+            // Calibrated sneaker sole geometry:
+            // On Momo's VRM rig, Toes bone sits ~1.4cm above sole bottom and Foot (ankle) sits ~10.2cm above sole bottom
+            // (so rest Foot->Toes dy is ~-8.8cm — keeps soles dead-flat instead of pitching toes upward!).
+            // Other models have different feet, so their own rest heights are measured (Momo comes out at the same numbers).
+            if (avId != footSizeAvatarId)
+            {
+                footSizeAvatarId = avId;
+                footAnkle = 0.102f; footToe = 0.014f; footGap = 0.155f;
+                try { MeasureFootSize(currAvatar, hips, anim.GetBoneTransform(HumanBodyBones.LeftFoot), anim.GetBoneTransform(HumanBodyBones.LeftToes)); }
+                catch (Exception ex) { DandadanBootstrap.Log($"MeasureFootSize failed, using Momo's: {ex.Message}"); }
+            }
+            float toeSolePad = footToe * sc;
+            float ankleToSole = footAnkle * sc;
 
-            // Rigid floor plane: if either shoe sole dips below floorY, lift Hips cleanly so feet rest solidly on the floor (zero knee twitch!)
+            // 1. Rigid floor plane lift: if either shoe sole dips below floorY (taskbar top), lift Hips cleanly BEFORE 2-bone IK
             if (hips != null)
             {
-                float solePad = 0.018f * sc;
                 float lowestY = float.MaxValue;
-                if (lt != null) lowestY = Mathf.Min(lowestY, lt.position.y - solePad);
-                if (rt != null) lowestY = Mathf.Min(lowestY, rt.position.y - solePad);
-                if (lf != null)
-                {
-                    float lAnkleH = (lt != null ? Mathf.Abs(lt.localPosition.y) : 0.085f) * sc;
-                    lowestY = Mathf.Min(lowestY, lf.position.y - lAnkleH - solePad);
-                }
-                if (rf != null)
-                {
-                    float rAnkleH = (rt != null ? Mathf.Abs(rt.localPosition.y) : 0.085f) * sc;
-                    lowestY = Mathf.Min(lowestY, rf.position.y - rAnkleH - solePad);
-                }
+                if (lt != null) lowestY = Mathf.Min(lowestY, lt.position.y - toeSolePad);
+                if (rt != null) lowestY = Mathf.Min(lowestY, rt.position.y - toeSolePad);
+                if (lf != null) lowestY = Mathf.Min(lowestY, lf.position.y - ankleToSole);
+                if (rf != null) lowestY = Mathf.Min(lowestY, rf.position.y - ankleToSole);
                 if (lowestY < floorY)
                 {
                     Vector3 hp = hips.position;
@@ -4427,31 +5697,280 @@ namespace DandadanMatePlugin
                     hips.position = hp;
                 }
             }
+
+            // 2. Compute planted/FK targets + enforce minimum horizontal shoe separation ONLY when calm & grounded
+            // (during twirls/spins or transitions, release stale floor anchors smoothly so legs never snap!)
+            float activeCalmW = inTransition ? 0f : spinCalmW;
+            Vector3 targetL = ComputeFootIKTarget(currAvatar.transform, lf, floorY, ankleToSole, sc, activeCalmW, ref footPlantedL, ref footAnchorLocalL, ref footPlantWeightL, out float groundWL);
+            Vector3 targetR = ComputeFootIKTarget(currAvatar.transform, rf, floorY, ankleToSole, sc, activeCalmW, ref footPlantedR, ref footAnchorLocalR, ref footPlantWeightR, out float groundWR);
+
+            if (lf != null && rf != null && spinCalmW > 0.35f && groundWL > 0.55f && groundWR > 0.55f)
+            {
+                Vector3 sep = targetL - targetR;
+                sep.y = 0f;
+                float minSep = footGap * sc;
+                float curSep = sep.magnitude;
+                if (curSep < minSep)
+                {
+                    // Always use body-consistent right axis so crossing feet NEVER flip separation direction 180 deg!
+                    Vector3 bodyRight = Vector3.Cross(Vector3.up, refFwd);
+                    if (bodyRight.sqrMagnitude < 1e-5f) bodyRight = currAvatar.transform.right;
+                    bodyRight.y = 0f;
+                    if (bodyRight.sqrMagnitude > 1e-5f)
+                    {
+                        bodyRight.Normalize();
+                        // Left foot goes toward -bodyRight, right foot toward +bodyRight (or preserve current side if clearly separated)
+                        Vector3 sepDir = (curSep > 0.04f * sc && Vector3.Dot(sep, -bodyRight) >= 0f) ? (sep / curSep) : -bodyRight;
+                        float push = 0.5f * (minSep - curSep) * spinCalmW;
+                        targetL += sepDir * push;
+                        targetR -= sepDir * push;
+                        if (footPlantedL) footAnchorLocalL = currAvatar.transform.InverseTransformPoint(targetL);
+                        if (footPlantedR) footAnchorLocalR = currAvatar.transform.InverseTransformPoint(targetR);
+                    }
+                }
+            }
+
+            // Animation holds the hips higher than straight legs reach: lower them, or the toes get pinned down with the heels in the air (tiptoe)
+            if (hips != null)
+            {
+                float drop = Mathf.Max(HipDropToReach(lu, ll, lf, targetL, footPlantWeightL * spinCalmW), HipDropToReach(ru, rl, rf, targetR, footPlantWeightR * spinCalmW));
+                if (drop > 0f) hips.position += Vector3.down * Mathf.Min(drop, 0.10f * sc);
+            }
+
+            // 3. Analytical 2-bone planted-foot leg IK + geometry-exact flat-sole leveling
+            float effGroundWL = groundWL * spinCalmW;
+            float effGroundWR = groundWR * spinCalmW;
+            ApplyPlantedLegIK(lu, ll, lf, lt, rf, targetL, floorY, toeSolePad, refFwd, effGroundWL, footPlantWeightL * spinCalmW);
+            ApplyPlantedLegIK(ru, rl, rf, rt, lf, targetR, floorY, toeSolePad, refFwd, effGroundWR, footPlantWeightR * spinCalmW);
+
+            // 3. Post-IK rigid floor clamp: guarantee neither flattened sole nor toe bone dips below floorY
+            if (hips != null)
+            {
+                float postLow = float.MaxValue;
+                if (lt != null) postLow = Mathf.Min(postLow, lt.position.y - toeSolePad);
+                if (rt != null) postLow = Mathf.Min(postLow, rt.position.y - toeSolePad);
+                if (lf != null) postLow = Mathf.Min(postLow, lf.position.y - ankleToSole);
+                if (rf != null) postLow = Mathf.Min(postLow, rf.position.y - ankleToSole);
+                if (postLow < floorY)
+                {
+                    Vector3 hp = hips.position;
+                    hp.y += (floorY - postLow);
+                    hips.position = hp;
+                }
+            }
+
+            // Record telemetry for visual IK debug lines
+            ikRunFrameCount++;
+            ikDbgValid = true;
+            ikDbgFloorWorldY = floorY;
+            ikDbgAvatarPos = currAvatar.transform.position;
+            Vector3 lMid = (lf != null && lt != null) ? 0.5f * (lf.position + lt.position) : (lf != null ? lf.position : currAvatar.transform.position);
+            Vector3 rMid = (rf != null && rt != null) ? 0.5f * (rf.position + rt.position) : (rf != null ? rf.position : currAvatar.transform.position);
+            ikDbgSoleL = lf != null ? new Vector3(lMid.x, Mathf.Min(lf.position.y - ankleToSole, lt != null ? lt.position.y - toeSolePad : float.MaxValue), lMid.z) : currAvatar.transform.position;
+            ikDbgSoleR = rf != null ? new Vector3(rMid.x, Mathf.Min(rf.position.y - ankleToSole, rt != null ? rt.position.y - toeSolePad : float.MaxValue), rMid.z) : currAvatar.transform.position;
+            ikDbgAnchorWorldL = currAvatar.transform.TransformPoint(footAnchorLocalL);
+            ikDbgAnchorWorldR = currAvatar.transform.TransformPoint(footAnchorLocalR);
+            ikDbgMeshMinY = Mathf.Min(ikDbgSoleL.y, ikDbgSoleR.y);
         }
 
-        private void SolveSingleFootFloorIK(Transform foot, Transform toes, Transform otherFoot, float floorY, float sc, Vector3 refFwd)
+        // The foot planting is worked out fresh each frame and can change its mind abruptly (planting, releasing, sitting down,
+        // being picked up). So only its smoothed difference from the animation is applied: legs can never jump because of it.
+        private Transform[] legFixBones;
+        private Quaternion[] legFix, legSource;
+        private Vector3 hipFix, hipSource;
+        private int legFixAvatarId;
+
+        private void BeginLegFix(GameObject av, Animator anim)
         {
-            if (foot == null) return;
-            float restAnkleH = (toes != null ? Mathf.Abs(toes.localPosition.y) : 0.085f) * sc;
-            float targetAnkleY = floorY + restAnkleH + 0.018f * sc;
+            if (legFixAvatarId != av.GetInstanceID() || legFixBones == null || legFixBones[0] == null)
+            {
+                legFixAvatarId = av.GetInstanceID();
+                legFixBones = new[] { HumanBodyBones.Hips }.Concat(FootIkBones).Select(b => anim.GetBoneTransform(b)).ToArray();
+                legFix = null;
+                legSource = new Quaternion[legFixBones.Length];
+            }
+            for (int i = 1; i < legFixBones.Length; i++) if (legFixBones[i] != null) legSource[i] = legFixBones[i].localRotation;
+            if (legFixBones[0] != null) hipSource = legFixBones[0].localPosition;
+        }
+
+        // Half-thickness of a leg at 0 (hip) .. 1 (knee) .. 2 (ankle), measured from Momo's model; Okarun's legs are about 1 cm thicker
+        private static float LegRadius(float t) => (t < 1f ? Mathf.Lerp(0.074f, 0.046f, Mathf.InverseLerp(0.3f, 0.8f, t)) : Mathf.Lerp(0.046f, 0.036f, (t - 1f) * 2f));
+
+        // When one leg crosses the other, swing the free leg(s) at the hip until they touch instead of passing through each other.
+        // ponytail: two planted feet are left alone (measured: they never overlap); swivel the knees if a new pose needs it
+        private void KeepLegsApart(GameObject av, bool feetFree)
+        {
+            var b = legFixBones;
+            if (footGap < 0.1f || b[1] == null || b[2] == null || b[3] == null || b[5] == null || b[6] == null || b[7] == null) return; // footGap: the cat's legs are too short to cross
+            float freeL = feetFree ? 1f : 1f - Mathf.Clamp01(footPlantWeightL), freeR = feetFree ? 1f : 1f - Mathf.Clamp01(footPlantWeightR);
+            float any = Mathf.Max(freeL, freeR), sc = Mathf.Max(0.2f, av.transform.lossyScale.y);
+            if (any < 0.01f) return;
+            const int N = 17; // points from 0.4 (below the hips, where thighs always touch) to 2
+            float extra = IsCurrentAvatarMale() ? 0.012f : 0f;
+            for (int i = 0; i < N; i++) legR[i] = (LegRadius(0.4f + 0.1f * i) + extra) * sc;
+            for (int pass = 0; pass < 6; pass++)
+            {
+                float worst = 0f; Vector3 pl = Vector3.zero, pr = Vector3.zero;
+                LegPoints(1, legPtL); LegPoints(5, legPtR);
+                for (int i = 0; i < N; i++)
+                {
+                    for (int j = 0; j < N; j++)
+                    {
+                        float over = legR[i] + legR[j] - Vector3.Distance(legPtL[i], legPtR[j]);
+                        if (over > worst) { worst = over; pl = legPtL[i]; pr = legPtR[j]; }
+                    }
+                }
+                if (worst < 0.002f * sc) return;
+                Vector3 n = (pl - pr).normalized;
+                float push = Mathf.Min(worst, 0.04f * sc) * any / (freeL + freeR);
+                SwingLeg(b[1], pl, n * push * freeL); SwingLeg(b[5], pr, n * -push * freeR);
+            }
+        }
+        private readonly float[] legR = new float[17];
+        private readonly Vector3[] legPtL = new Vector3[17], legPtR = new Vector3[17];
+        private void LegPoints(int hip, Vector3[] o)
+        {
+            Vector3 h = legFixBones[hip].position, k = legFixBones[hip + 1].position, f = legFixBones[hip + 2].position;
+            for (int i = 0; i < o.Length; i++) { float t = 0.4f + 0.1f * i; o[i] = t < 1f ? Vector3.Lerp(h, k, t) : Vector3.Lerp(k, f, t - 1f); }
+        }
+        private static void SwingLeg(Transform hip, Vector3 p, Vector3 move)
+        {
+            Vector3 d = p - hip.position;
+            hip.rotation = Quaternion.FromToRotation(d, d + move) * hip.rotation;
+        }
+
+        private void EndLegFix()
+        {
+            bool first = legFix == null;
+            if (first) legFix = new Quaternion[legFixBones.Length];
+            float k = first ? 1f : 1f - Mathf.Exp(-Mathf.Min(Time.deltaTime, 0.05f) / 0.06f);
+            for (int i = 1; i < legFixBones.Length; i++)
+            {
+                var b = legFixBones[i];
+                if (b == null) continue;
+                Quaternion want = Quaternion.Inverse(legSource[i]) * b.localRotation;
+                legFix[i] = first ? want : Quaternion.Slerp(legFix[i], want, k);
+                b.localRotation = legSource[i] * legFix[i];
+            }
+            if (legFixBones[0] == null) return;
+            hipFix = Vector3.Lerp(hipFix, legFixBones[0].localPosition - hipSource, k);
+            legFixBones[0].localPosition = hipSource + hipFix;
+        }
+
+        private static float HipDropToReach(Transform upper, Transform lower, Transform foot, Vector3 target, float plantWeight)
+        {
+            if (upper == null || lower == null || foot == null) return 0f;
+            float reach = 0.995f * (Vector3.Distance(upper.position, lower.position) + Vector3.Distance(lower.position, foot.position));
+            Vector3 d = upper.position - target;
+            float under = reach * reach - d.x * d.x - d.z * d.z;
+            return under <= 0f ? 0f : Mathf.Max(0f, d.y - Mathf.Sqrt(under)) * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(plantWeight));
+        }
+
+        private Vector3 ComputeFootIKTarget(
+            Transform avRoot, Transform foot, float floorY, float ankleToSole, float sc, float spinCalmW,
+            ref bool isPlanted, ref Vector3 anchorLocal, ref float plantWeight, out float groundW)
+        {
+            groundW = 0f;
+            if (foot == null) return Vector3.zero;
+            float targetAnkleY = floorY + ankleToSole;
             float heightAbove = foot.position.y - targetAnkleY;
 
             // Smooth ground weight: 1.0 when planted on/near floor, fades cleanly to 0 when lifting foot to step/kick/jump
-            float w = 1f - Mathf.InverseLerp(0.05f * sc, 0.17f * sc, heightAbove);
+            groundW = 1f - Mathf.InverseLerp(0.05f * sc, 0.16f * sc, heightAbove);
 
-            // 1. Pure ankle + toe floor-leveling (twitch-free): flattens shoe sole parallel to horizontal floor
-            if (w > 0.001f)
+            Vector3 fkLocal = avRoot.InverseTransformPoint(foot.position);
+            float dt = Mathf.Min(Time.deltaTime, 0.05f);
+
+            if (groundW > 0.55f && spinCalmW > 0.45f)
             {
-                Quaternion origFootRot = foot.rotation;
-                Quaternion flatFootRot = Quaternion.FromToRotation(origFootRot * Vector3.up, Vector3.up) * origFootRot;
-                foot.rotation = Quaternion.Slerp(origFootRot, flatFootRot, w);
-                if (toes != null)
-                    toes.localRotation = Quaternion.Slerp(toes.localRotation, Quaternion.identity, w);
+                if (!isPlanted)
+                {
+                    if (plantWeight <= 0.001f) anchorLocal = fkLocal;
+                    isPlanted = true;
+                }
+                else if (footStanceAge < 1.2f)
+                {
+                    anchorLocal = Vector3.Lerp(anchorLocal, fkLocal, Mathf.Clamp01(dt * 8f * Mathf.SmoothStep(0f, 1f, footStanceAge / 0.3f)));
+                }
+                else
+                {
+                    // Keep planted during small hip-sway waddles (<8cm), but smoothly re-plant on genuine stance shifts/steps
+                    float dx = fkLocal.x - anchorLocal.x;
+                    float dz = fkLocal.z - anchorLocal.z;
+                    float horizDist = Mathf.Sqrt(dx * dx + dz * dz);
+                    if (horizDist > 0.08f)
+                        anchorLocal = Vector3.Lerp(anchorLocal, fkLocal, Mathf.Clamp01(dt * 8f));
+                }
+                plantWeight = Mathf.MoveTowards(plantWeight, 1f, dt * 6f);
+            }
+            else
+            {
+                isPlanted = false;
+                anchorLocal = Vector3.Lerp(anchorLocal, fkLocal, Mathf.Clamp01(dt * 10f));
+                plantWeight = Mathf.MoveTowards(plantWeight, 0f, dt * 7f);
             }
 
-            // 2. Geometry-exact anti-pigeon-toe / foot-into-foot yaw clamp (works at any body facing angle):
-            // Uses actual vector toward the other foot so toes NEVER point inward into the other shoe!
-            if (toes != null && otherFoot != null)
+            Vector3 anchorWorld = avRoot.TransformPoint(anchorLocal);
+            anchorWorld.y = Mathf.Max(targetAnkleY, Mathf.Lerp(foot.position.y, targetAnkleY, groundW));
+            return Vector3.Lerp(foot.position, anchorWorld, plantWeight);
+        }
+
+        private void ApplyPlantedLegIK(
+            Transform upperLeg, Transform lowerLeg, Transform foot, Transform toes, Transform otherFoot,
+            Vector3 targetPos, float floorY, float toeSolePad, Vector3 refFwd, float groundW, float plantWeight)
+        {
+            if (foot == null) return;
+            float targetToeY = floorY + toeSolePad;
+
+            // Preserve world foot orientation across 2-bone leg solve so rotating upper/lower leg never twists the ankle
+            Quaternion savedFootRot = foot.rotation;
+
+            // 1. Exact analytical 2-bone leg IK blended smoothly by SmoothStep(plantWeight) (zero knee/ankle pop!)
+            float smoothIkW = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(plantWeight));
+            if (smoothIkW > 0.001f && upperLeg != null && lowerLeg != null)
+            {
+                SolveTwoBoneLegIK(upperLeg, lowerLeg, foot, targetPos, refFwd, smoothIkW);
+                foot.rotation = Quaternion.Slerp(foot.rotation, savedFootRot, smoothIkW);
+            }
+
+            // 2. Geometry-exact flat-sole leveling using actual Foot -> Toes vector (NEVER pitches toes upward!)
+            if (groundW > 0.001f && toes != null)
+            {
+                toes.localRotation = Quaternion.Slerp(toes.localRotation, Quaternion.identity, groundW);
+
+                Vector3 ft = toes.position - foot.position;
+                float ftLen = ft.magnitude;
+                Vector3 ftHoriz = new Vector3(ft.x, 0f, ft.z);
+                if (ftLen > 1e-4f && ftHoriz.sqrMagnitude > 1e-6f)
+                {
+                    Vector3 fwdDir = ftHoriz.normalized;
+                    Vector3 rightAxis = Vector3.Cross(Vector3.up, fwdDir).normalized;
+
+                    // Desired toe height sits flat on floorY + toeSolePad (~1.4cm above sole bottom -> zero upward toe tilt!)
+                    float curSin = Mathf.Clamp(ft.y / ftLen, -0.95f, 0.95f);
+                    float desiredDy = targetToeY - foot.position.y;
+                    float desSin = Mathf.Clamp(desiredDy / ftLen, -0.95f, 0.95f);
+                    float pitchDeltaDeg = (Mathf.Asin(curSin) - Mathf.Asin(desSin)) * 57.2957795f;
+                    Quaternion pitchedRot = Quaternion.AngleAxis(pitchDeltaDeg * groundW, rightAxis) * foot.rotation;
+
+                    // Also level side-to-side ankle roll so sole doesn't tilt on its inner/outer edge
+                    Vector3 curRight = pitchedRot * Vector3.right;
+                    Vector3 flatRight = curRight - Vector3.Dot(curRight, fwdDir) * fwdDir;
+                    if (flatRight.sqrMagnitude > 1e-5f)
+                    {
+                        flatRight.Normalize();
+                        float rollSin = Mathf.Clamp(flatRight.y, -0.95f, 0.95f);
+                        float rollDeg = Mathf.Asin(rollSin) * 57.2957795f;
+                        float sign = Vector3.Dot(Vector3.Cross(flatRight, rightAxis), fwdDir) >= 0f ? 1f : -1f;
+                        if (Mathf.Abs(rollDeg) < 35f)
+                            pitchedRot = Quaternion.AngleAxis(sign * Mathf.Abs(rollDeg) * groundW, fwdDir) * pitchedRot;
+                    }
+                    foot.rotation = pitchedRot;
+                }
+            }
+
+            // 3. Geometry-exact anti-pigeon-toe / foot-into-foot yaw clamp (smoothly blended — zero threshold snap!)
+            if (groundW > 0.001f && toes != null && otherFoot != null)
             {
                 Vector3 toeDir = toes.position - foot.position;
                 toeDir.y = 0f;
@@ -4461,22 +5980,84 @@ namespace DandadanMatePlugin
                 {
                     Vector3 td = toeDir.normalized;
                     Vector3 inDir = toOther.normalized;
-                    // Positive dot means this foot's toes are angled inward toward the other foot
-                    if (Vector3.Dot(td, inDir) > 0.05f)
+                    float inDot = Vector3.Dot(td, inDir);
+                    float yawBlend = groundW * Mathf.InverseLerp(0.02f, 0.16f, inDot) * Mathf.InverseLerp(0.1f, 0.5f, Mathf.Abs(Vector3.Dot(td, refFwd)));
+                    if (yawBlend > 0.001f)
                     {
-                        // Project out the inward component so the foot points cleanly forward (or outward)
                         Vector3 safeDir = refFwd;
                         if (Vector3.Dot(safeDir, td) < 0f) safeDir = -safeDir;
                         float fixDeg = Mathf.Atan2(Vector3.Dot(Vector3.Cross(td, safeDir), Vector3.up), Vector3.Dot(td, safeDir)) * 57.2957795f;
-                        foot.rotation = Quaternion.AngleAxis(fixDeg, Vector3.up) * foot.rotation;
+                        foot.rotation = Quaternion.AngleAxis(fixDeg * yawBlend, Vector3.up) * foot.rotation;
                     }
                 }
             }
         }
 
+        private static void SolveTwoBoneLegIK(Transform upper, Transform lower, Transform foot, Vector3 targetPos, Vector3 refFwd, float weight)
+        {
+            Quaternion origUpperRot = upper.rotation;
+            Quaternion origLowerRot = lower.rotation;
+            Vector3 aPos = upper.position;
+            Vector3 bPos = lower.position;
+            Vector3 cPos = foot.position;
+
+            float ab = Vector3.Distance(aPos, bPos);
+            float bc = Vector3.Distance(bPos, cPos);
+            if (ab < 1e-4f || bc < 1e-4f) return;
+
+            Vector3 toTarget = targetPos - aPos;
+            float dist = toTarget.magnitude;
+            if (dist < 1e-4f) return;
+
+            float minDist = Mathf.Abs(ab - bc) + 0.002f;
+            float maxDist = (ab + bc) * 0.996f;
+            float clampedDist = Mathf.Clamp(dist, minDist, maxDist);
+            Vector3 targetDir = toTarget / dist;
+
+            // Current knee bend pole direction (smooth blend with refFwd — no hard step discontinuity during spins!)
+            Vector3 curAC = (cPos - aPos);
+            Vector3 acDir = curAC.sqrMagnitude > 1e-6f ? curAC.normalized : Vector3.down;
+            Vector3 curKneeOff = (bPos - aPos) - acDir * Vector3.Dot(bPos - aPos, acDir);
+            Vector3 pole = curKneeOff.sqrMagnitude > 1e-5f ? curKneeOff.normalized : refFwd;
+            float fwdDot = Vector3.Dot(pole, refFwd);
+            float fwdBlend = 1f - Mathf.InverseLerp(-0.25f, 0.35f, fwdDot);
+            if (fwdBlend > 0.001f)
+            {
+                Vector3 blended = Vector3.Lerp(pole, refFwd, fwdBlend);
+                pole = blended.sqrMagnitude > 1e-5f ? blended.normalized : refFwd;
+            }
+            // Make pole orthogonal to targetDir
+            Vector3 bendDir = pole - Vector3.Dot(pole, targetDir) * targetDir;
+            if (bendDir.sqrMagnitude < 1e-6f) return;
+            bendDir.Normalize();
+
+            // Law of cosines for exact desired knee world position
+            float cosAngleA = Mathf.Clamp((ab * ab + clampedDist * clampedDist - bc * bc) / (2f * ab * clampedDist), -1f, 1f);
+            float sinAngleA = Mathf.Sqrt(Mathf.Max(0f, 1f - cosAngleA * cosAngleA));
+            Vector3 desiredKneePos = aPos + targetDir * (ab * cosAngleA) + bendDir * (ab * sinAngleA);
+
+            // Rotate upper leg smoothly toward desiredKneePos
+            Vector3 curUpperDir = (bPos - aPos).normalized;
+            Vector3 desUpperDir = (desiredKneePos - aPos).normalized;
+            Quaternion solvedUpper = Quaternion.FromToRotation(curUpperDir, desUpperDir) * origUpperRot;
+            upper.rotation = Quaternion.Slerp(origUpperRot, solvedUpper, weight);
+
+            // Rotate lower leg smoothly toward targetPos
+            Vector3 newBPos = lower.position;
+            Vector3 newCPos = foot.position;
+            Vector3 curLowerDir = (newCPos - newBPos).normalized;
+            Vector3 desLowerDir = (targetPos - newBPos).normalized;
+            if (curLowerDir.sqrMagnitude > 1e-6f && desLowerDir.sqrMagnitude > 1e-6f)
+            {
+                Quaternion curLower = lower.rotation;
+                Quaternion solvedLower = Quaternion.FromToRotation(curLowerDir, desLowerDir) * curLower;
+                lower.rotation = Quaternion.Slerp(curLower, solvedLower, weight);
+            }
+        }
+
         private void UpdateCoatLapDrape(GameObject currAvatar, Animator anim)
         {
-            if (currAvatar == null || anim == null || !anim.isHuman) return;
+            if (currAvatar == null || anim == null || !anim.isHuman || avatarHidden || hiddenByFullscreen) return;
             int id = currAvatar.GetInstanceID();
             if (id != coatCacheAvatarId)
             {
@@ -4587,6 +6168,11 @@ namespace DandadanMatePlugin
 
         private void LateUpdate()
         {
+            // Catch async VRM spawns BEFORE frame 0 renders so Baked AO / Rim / Shadows / Husbando NEVER pop in!
+            var lateSwapAv = GetCurrentAvatarObject();
+            if (lateSwapAv != null && lateSwapAv != lastTrackedAvatar)
+                HandleAvatarSwapped(lateSwapAv);
+
             if (cfgDisableShadows && cachedShadowRenderers.Count > 0)
             {
                 for (int i = 0; i < cachedShadowRenderers.Count; i++)
@@ -4597,13 +6183,13 @@ namespace DandadanMatePlugin
             }
 
             var currAvatar = GetCurrentAvatarObject();
-            if (currAvatar == null) return;
-            // Keep avatar hidden until backend startup restore (position, scale, pose, AO) is 100% complete
-            if (!startupRevealed)
-                SetRenderersEnabled(currAvatar, false);
+            if (currAvatar == null) { UpdateBlackOutline(null); return; }
+            // Boot window is hidden via LWA_ALPHA=0 at OS level until startupRevealed,
+            // so keeping renderers enabled lets GetCombinedWorldBounds() measure exact bounds during startup.
             UpdateCameraHeadroom(currAvatar);
             UpdateHoverGhostAndPassthrough(currAvatar);
-            UpdatePsychicBigHands(currAvatar);
+            UpdateBlackOutline(currAvatar);
+            KeepOwnMovements(currAvatar);
 
             var anim = GetCurrentAvatarAnimator();
 
@@ -4614,12 +6200,12 @@ namespace DandadanMatePlugin
                  manualAnimClipName.IndexOf("lay", StringComparison.OrdinalIgnoreCase) >= 0))
             {
                 bool userDragging = false;
-                var ctrlDrag = FindFirstObjectByType<AvatarAnimatorController>();
+                var ctrlDrag = GetCachedAnimCtrl();
                 if (ctrlDrag != null && GetField(ctrlDrag, "isDraggingParam") is int dragHash && anim.GetBool(dragHash))
                     userDragging = true;
                 if (!userDragging)
                 {
-                    var whDrag = FindFirstObjectByType<AvatarWindowHandler>();
+                    var whDrag = GetCachedWh();
                     if (whDrag != null && GetField(whDrag, "wasDragging") is bool wd && wd)
                         userDragging = true;
                 }
@@ -4649,6 +6235,7 @@ namespace DandadanMatePlugin
             }
 
             activeSitClipKey = GetActiveSitClipKey(anim);
+            if (UseTaskbarLyingPose(anim)) activeSitClipKey = GetActiveSitClipKey(anim);
             string curModelKeyNow = GetActiveModelKey();
             int curAvatarId = currAvatar.GetInstanceID();
             bool avatarObjSwapped = (curAvatarId != lastAvatarInstanceId);
@@ -4669,13 +6256,71 @@ namespace DandadanMatePlugin
                 postAvatarSwapReapplyTimer2 -= Time.deltaTime;
                 if (postAvatarSwapReapplyTimer2 <= 0f) delayedSwapFire = true;
             }
+            // Make taskbar & window sitting responsive at small avatar scales:
+            // Stock MateEngineX requires holding drag for 1.0s AND shrinks probeRadiusPx (24px) by lossyScale (~11px at 0.27 scale!).
+            // Compensate probeRadiusPx so effective snap zone is always ~42px and drag hold is a snappy 0.22s!
+            var whSnapTune = GetCachedWh();
+            if (whSnapTune != null)
+            {
+                float avScNow = Mathf.Max(0.15f, currAvatar.transform.lossyScale.y);
+                float desiredProbe = Mathf.Clamp(42f / (avScNow * 1.732f), 28f, 120f);
+                if (Mathf.Abs(whSnapTune.probeRadiusPx - desiredProbe) > 1f)
+                    whSnapTune.probeRadiusPx = desiredProbe;
+                if (whSnapTune.minDragHoldSecondsToSit > 0.25f)
+                    whSnapTune.minDragHoldSecondsToSit = 0.22f;
+            }
+
+            // Trigger white horizontal pulse line under feet when avatar lands / detects standing on taskbar or window
+            if (standPulseTimer > 0f) standPulseTimer = Mathf.Max(0f, standPulseTimer - Time.deltaTime);
+            if (winMovedPulseTimer > 0f) winMovedPulseTimer = Mathf.Max(0f, winMovedPulseTimer - Time.deltaTime);
+            if (cachedWhPulse == null) cachedWhPulse = GetCachedWh();
+            bool draggingNowPulse = (cachedWhPulse != null && GetField(cachedWhPulse, "wasDragging") is bool wdp && wdp) ||
+                                    (!string.IsNullOrEmpty(activeSitClipKey) && activeSitClipKey.IndexOf("DRAGGING", StringComparison.OrdinalIgnoreCase) >= 0);
+            IntPtr pulseHwnd = GetUnityHwnd();
+            if (pulseHwnd != IntPtr.Zero && GetWindowRect(pulseHwnd, out RECT pwr))
+            {
+                if (Mathf.Abs(pwr.Left - prevPulseWinX) > 2 || Mathf.Abs(pwr.Top - prevPulseWinY) > 2)
+                {
+                    prevPulseWinX = pwr.Left;
+                    prevPulseWinY = pwr.Top;
+                    winMovedPulseTimer = 0.35f;
+                }
+            }
+            if (winMovedPulseTimer > 0f && IsKeyDown(0x01)) draggingNowPulse = true; // LMB held while moving avatar
+            bool sittingNowPulse = !string.IsNullOrEmpty(activeSitClipKey) || (cachedWhPulse != null && GetField(cachedWhPulse, "wasSitting") is bool wsp && wsp);
+            bool onTaskbarOrWinEdge = false;
+            if (currAvatar != null && !sittingNowPulse && !draggingNowPulse && pulseHwnd != IntPtr.Zero &&
+                GetWindowRect(pulseHwnd, out RECT edgeWr) &&
+                GetCurrentMonitorInfoEx(out RECT _, out RECT edgeWork, out int _) &&
+                Camera.main != null)
+            {
+                float soleWorldY = ikDbgValid ? ikDbgMeshMinY : currAvatar.transform.position.y;
+                Vector3 soleSp = Camera.main.WorldToScreenPoint(new Vector3(currAvatar.transform.position.x, soleWorldY, currAvatar.transform.position.z));
+                if (soleSp.z > 0.01f)
+                {
+                    float guiY = Screen.height - soleSp.y;
+                    float winH = Mathf.Max(1, edgeWr.Bottom - edgeWr.Top);
+                    float desktopFootY = edgeWr.Top + guiY * (winH / Mathf.Max(1f, Screen.height));
+                    if (Mathf.Abs(desktopFootY - edgeWork.Bottom) <= 34f)
+                        onTaskbarOrWinEdge = true;
+                }
+            }
+            bool standDetectedNow = startupRevealed && !avatarHidden && !hiddenByFullscreen && !sittingNowPulse && !draggingNowPulse && onTaskbarOrWinEdge;
+            if (standDetectedNow && (!prevStandDetected || prevDragForPulse))
+                standPulseTimer = StandPulseDuration;
+            prevStandDetected = standDetectedNow;
+            prevDragForPulse = draggingNowPulse;
+
+            // Trigger outer-glow flash when entering (cyan/seafoam) or exiting (warm gold) sit mode
+            UpdateSitTransitionGlow(currAvatar, !string.IsNullOrEmpty(activeSitClipKey));
+
             bool curOnAppWin = !string.IsNullOrEmpty(activeSitClipKey) && IsSittingOnAppWindow();
             // Track app window while sitting on one; if it maximizes, minimizes, or closes -> fall & splat onto taskbar!
             if (cfgFallOnWindowMax && !fallAnimRunning)
             {
                 if (curOnAppWin)
                 {
-                    var whTrack = FindFirstObjectByType<AvatarWindowHandler>();
+                    var whTrack = GetCachedWh();
                     if (whTrack != null && GetField(whTrack, "snappedHWND") is IntPtr sh && sh != IntPtr.Zero)
                         trackedSitAppHwnd = sh;
                 }
@@ -4693,19 +6338,22 @@ namespace DandadanMatePlugin
                 }
             }
 
-            // Pin AvatarWindowHandler.seatLocalAtSnap to each character's exact rest Hips height while sitting
+            // Pin AvatarWindowHandler.seatLocalAtSnap + seatNormY to each character's exact rest Hips height while sitting
             // (prevents MateEngineX's CalibrateSeatAnchorToDesktopY from drifting between 0.84..0.89 on drag/model swap!)
             if (!string.IsNullOrEmpty(activeSitClipKey))
             {
-                float canonicalSeatY = 0.876f; // Momo_00 / 01 / 02 exact Hips rest Y
-                if (curModelKeyNow.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0) canonicalSeatY = 0.24f;
-                else if (curModelKeyNow.IndexOf("Okarun_Turbo", StringComparison.OrdinalIgnoreCase) >= 0) canonicalSeatY = 1.030f;
-                else if (curModelKeyNow.IndexOf("Okarun", StringComparison.OrdinalIgnoreCase) >= 0) canonicalSeatY = 0.795f;
+                float canonicalSeatY = GetCanonicalSeatY(curModelKeyNow);
                 foreach (var wh in FindObjectsByType<AvatarWindowHandler>(FindObjectsSortMode.None))
                 {
                     if (wh != null && GetField(wh, "wasSitting") is bool wsLock && wsLock)
                     {
                         SetField(wh, "seatLocalAtSnap", new Vector3(-0.08f, canonicalSeatY, -0.13f));
+                        if (GetField(wh, "boundsMinSnapLocal") is Vector3 bMin &&
+                            GetField(wh, "boundsSizeSnapLocal") is Vector3 bSize && bSize.y > 0.1f)
+                        {
+                            float normY = Mathf.Clamp01((canonicalSeatY - bMin.y) / bSize.y);
+                            SetField(wh, "seatNormY", normY);
+                        }
                         SetField(wh, "seatCalibrated", true);
                         SetField(wh, "_postSettleRecalib", false);
                     }
@@ -4737,7 +6385,7 @@ namespace DandadanMatePlugin
                     sliderTextBufs.Remove("Taskbar Depth Yaw");
                     try
                     {
-                        var wh0 = FindFirstObjectByType<AvatarWindowHandler>();
+                        var wh0 = GetCachedWh();
                         IntPtr h0 = GetUnityHwnd();
                         int wy = (h0 != IntPtr.Zero && GetWindowRect(h0, out RECT r0)) ? r0.Top : -1;
                         object sls = wh0 != null ? GetField(wh0, "seatLocalAtSnap") : null;
@@ -4836,13 +6484,15 @@ namespace DandadanMatePlugin
                 origUnsnappedY = float.NaN;
             }
 
-            // Step #COMPASS humanoid pose player for main avatar & tandem Okarun
-            if (mainCompassRunner.Active && anim != null)
+            // Step #COMPASS humanoid pose player (and smooth anatomical crossfades) for main avatar & tandem Okarun
+            if ((mainCompassRunner.Active || mainCompassRunner.IsCrossfading) && anim != null)
             {
+                bool wasActive = mainCompassRunner.Active;
                 bool stillPlaying = mainCompassRunner.StepAndApply(anim, Time.deltaTime, avatarFrozen);
-                if (!stillPlaying && !keepTandemVisible && tandemInstance != null)
+                if (wasActive && !stillPlaying && !keepTandemVisible && tandemInstance != null)
                     DespawnTandem();
             }
+            if (anim != null) mainCompassRunner.RecordPose(anim);
             if (tandemCompassRunner.Active && tandemInstance != null && tandemInstance.Root != null)
             {
                 var oAnim = tandemInstance.Root.GetComponentInChildren<Animator>();
@@ -4856,7 +6506,8 @@ namespace DandadanMatePlugin
             bool clipThisPose = isSittingNow && GetSavedSitClip(activeSitClipKey);
             if (flatOpacityEffect != null)
             {
-                flatOpacityEffect.ClipBottomPx = clipThisPose ? GetCurrentMonitorTaskbarPixels() : 0f;
+                float edgePx = clipThisPose ? GetCurrentMonitorTaskbarPixels() : 0f;
+                flatOpacityEffect.ClipBottomPx = clipThisPose && curOnAppWin ? GetSeatWindowTopPx(edgePx) : edgePx;
             }
 
             // Disable MateEngineX's built-in Occluder quads while sitting so our own precision 3D depth-mask quad controls the slice cleanly.
@@ -4931,19 +6582,7 @@ namespace DandadanMatePlugin
                     var cam = Camera.main;
                     float tbPx = Mathf.Max(1f, GetCurrentMonitorTaskbarPixels());
                     // When sitting on an app window, align the 3D depth-mask top edge to that app window's top border!
-                    if (curOnAppWin)
-                    {
-                        var whSurf = FindFirstObjectByType<AvatarWindowHandler>();
-                        IntPtr uHwnd = GetUnityHwnd();
-                        if (whSurf != null && uHwnd != IntPtr.Zero &&
-                            GetField(whSurf, "snappedHWND") is IntPtr sh && sh != IntPtr.Zero &&
-                            GetWindowRect(sh, out RECT sr) && GetWindowRect(uHwnd, out RECT uwr))
-                        {
-                            float dpiY = (float)Screen.height / Mathf.Max(1, uwr.Bottom - uwr.Top);
-                            float appTopPx = (uwr.Bottom - sr.Top) * dpiY;
-                            if (appTopPx > 2f) tbPx = Mathf.Clamp(appTopPx, 2f, Screen.height);
-                        }
-                    }
+                    if (curOnAppWin) tbPx = GetSeatWindowTopPx(tbPx);
                     float depthZ = GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey);
                     // Anchor plane depth at the avatar's center distance from camera + user Depth Z slider
                     float baseDist = Vector3.Dot(currAvatar.transform.position - cam.transform.position, cam.transform.forward);
@@ -5026,6 +6665,12 @@ namespace DandadanMatePlugin
                     Vector3 axis = Camera.main.transform.forward;
                     float spDeg = GetSavedSitBone(cfgPerSitSpine, activeSitClipKey);
                     float llDeg = GetSavedSitBone(cfgPerSitLLeg, activeSitClipKey);
+                    // On BETA_PET_WINDOW_LAY, relax the top (left) leg slightly downward toward the taskbar by default
+                    if (Mathf.Abs(llDeg) < 0.01f &&
+                        activeSitClipKey.IndexOf("WINDOW_LAY", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        llDeg = 7.5f;
+                    }
                     float rlDeg = GetSavedSitBone(cfgPerSitRLeg, activeSitClipKey);
                     if (Mathf.Abs(spDeg) > 0.01f)
                     {
@@ -5073,7 +6718,8 @@ namespace DandadanMatePlugin
                             if (ll != null)
                             {
                                 // Keep only clean knee-bend pitch (strip sideways shin twist that rotates the foot 90 deg)
-                                float bendX = ll.localRotation.eulerAngles.x;
+                                // PET_SIT_06 was tuned with this bend; the live value depends on when the lock catches it (12 to 49 deg)
+                                float bendX = activeSitClipKey == "PET_SIT_06" ? 48.9f : ll.localRotation.eulerAngles.x;
                                 lockedLLowerLegRot = Quaternion.Euler(bendX, 0f, 0f);
                             }
                         }
@@ -5119,23 +6765,19 @@ namespace DandadanMatePlugin
                 if (!string.IsNullOrEmpty(lockedRFootPoseKey)) lockedRFootPoseKey = "";
             }
 
-            // Live on-screen guardrail (every 0.25s when not dragging):
-            // 1) Never let the top edge of the Unity window chop off her head/torso (slide window top up toward work.Top).
-            // 2) Never let her feet/seat sink below the taskbar (work.Bottom).
+            // Live on-screen guardrail (STANDING ONLY, every 0.25s when not dragging/sitting):
+            // While sitting, AvatarWindowHandler.FollowSnapped() owns the window Y cleanly with zero tug-of-war!
             bool guardDragging = false;
+            bool guardSitting = !string.IsNullOrEmpty(activeSitClipKey);
             var whGuard = FindFirstObjectByType<AvatarWindowHandler>();
-            if (whGuard != null && GetField(whGuard, "wasDragging") is bool gwd && gwd) guardDragging = true;
-            if (startupRevealed && !fallAnimRunning && !avatarHidden && !hiddenByFullscreen && !guardDragging)
+            if (whGuard != null)
             {
-                // Emergency guard only if the overlay window itself got shoved near/onto the taskbar (wr.Top > work.Bottom - 300)
-                // Never interfere with normal sitting window heights (e.g. Y = 60..300) or it will tug-of-war with MateEngineX!
-                IntPtr fastHwnd = GetUnityHwnd();
-                if (fastHwnd != IntPtr.Zero && GetWindowRect(fastHwnd, out RECT fwr) && GetCurrentMonitorInfoEx(out RECT fMon, out RECT fWork, out int _))
-                {
-                    if (fwr.Top > fWork.Bottom - 300)
-                        MoveWindow(fastHwnd, fwr.Left, fWork.Top + 60, Mathf.Max(1, fwr.Right - fwr.Left), Mathf.Max(1, fwr.Bottom - fwr.Top), true);
-                }
-
+                if (GetField(whGuard, "wasDragging") is bool gwd && gwd) guardDragging = true;
+                if (GetField(whGuard, "wasSitting") is bool gws && gws) guardSitting = true;
+                if (GetField(whGuard, "snappedHWND") is IntPtr gsh && gsh != IntPtr.Zero) guardSitting = true;
+            }
+            if (startupRevealed && !fallAnimRunning && !avatarHidden && !hiddenByFullscreen && !guardDragging && !guardSitting)
+            {
                 liveFloorGuardTimer += Time.deltaTime;
                 if (liveFloorGuardTimer >= 0.25f)
                 {
@@ -5163,15 +6805,10 @@ namespace DandadanMatePlugin
                             }
                         }
 
-                        // Check if feet/seat are significantly below the taskbar floor (generous 40px deadzone avoids jitter with MateEngineX)
-                        float maxWinY = ComputeMaxAllowedWinY(gWinH, gWork.Bottom);
+                        // Standing only: keep feet from dropping significantly below the taskbar floor
+                        float maxWinY = ComputeStandingMaxWinY(gWinH, gWork.Bottom);
                         if (!float.IsNaN(maxWinY) && desiredY > maxWinY + 40f)
                             desiredY = Mathf.RoundToInt(maxWinY);
-
-                        // Emergency guard only if overlay window top drops near/onto the taskbar (never tug-of-war normal sit Y)
-                        int maxOverlayTop = gWork.Bottom - 300;
-                        if (desiredY > maxOverlayTop)
-                            desiredY = gWork.Top + 60;
 
                         if (Mathf.Abs(desiredY - gwr.Top) > 12)
                             MoveWindow(gHwnd, gwr.Left, desiredY, gWinW, gWinH, true);
@@ -5182,21 +6819,24 @@ namespace DandadanMatePlugin
             // Apply voice-correlated mouth & eye expressions AFTER VRMBlendShapeProxy.LateUpdate()
             // so VRM's MaterialValueBinding doesn't reset _MainTex_ST back to (1,1,0,0) before rendering!
             UpdateVoiceExpressions(currAvatar);
+            KeepFaceOnDrawnRows(currAvatar);
 
             // Continuously enforce user Min/Max Scale limits so animation changes or MateEngineX reloads never bypass them
             EnforceAvatarScaleLimits();
 
-            // Auto Foot Floor IK (smooth twitch-free sole leveling when grounded, works on both stock and #COMPASS anims)
-            if (cfgAutoFootFloorIK && anim != null && anim.isHuman && !sittingOrDrag)
+            // Periodically enforce Disable Groin-Cover Hover Reaction (handles avatar swaps & MateEngineX re-inits)
+            if (cfgDisableGroinCover)
             {
-                try
+                groinCoverCheckTimer += Time.deltaTime;
+                if (groinCoverCheckTimer >= 0.5f)
                 {
-                    ApplyAutoFootFloorIK(currAvatar, anim);
+                    groinCoverCheckTimer = 0f;
+                    ApplyGroinCoverSetting(anim);
                 }
-                catch { }
             }
-            // Manual Foot pitch adjustment (also applies on top of Auto Foot Floor IK and #COMPASS Dandadan anims!)
-            if (Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag)
+
+            // Manual Foot pitch adjustment (runs BEFORE Auto Foot Floor IK so FootPitch never tips planted soles into the taskbar!)
+            if (Mathf.Abs(cfgFootPitch) > 0.01f && anim != null && !sittingOrDrag && !cfgAutoFootFloorIK)
             {
                 try
                 {
@@ -5208,6 +6848,39 @@ namespace DandadanMatePlugin
                 }
                 catch { }
             }
+            // Auto Foot Floor IK (analytical 2-bone planted-foot leg IK + taskbar-aligned floor + sole leveling)
+            if (fallAnimRunning) footIkEase = 0f;
+            bool legFixOn = cfgAutoFootFloorIK && anim != null && anim.isHuman;
+            if (legFixOn) BeginLegFix(currAvatar, anim); else legFix = null;
+            if (legFixOn && !sittingOrDrag && !fallAnimRunning)
+            {
+                try
+                {
+                    // Ease back in after a fall so her whole body doesn't hop a few pixels in one frame
+                    if (footIkEase < 1f)
+                    {
+                        footIkEase = Mathf.Min(1f, footIkEase + Mathf.Min(Time.deltaTime, 0.05f) / 0.5f);
+                        var hip = anim.GetBoneTransform(HumanBodyBones.Hips);
+                        Vector3 hipPos = hip != null ? hip.localPosition : Vector3.zero;
+                        var legs = FootIkBones.Select(b => anim.GetBoneTransform(b)).Where(t => t != null).ToArray();
+                        var rots = legs.Select(t => t.localRotation).ToArray();
+                        ApplyAutoFootFloorIK(currAvatar, anim);
+                        float w = Mathf.SmoothStep(0f, 1f, footIkEase);
+                        if (hip != null) hip.localPosition = Vector3.Lerp(hipPos, hip.localPosition, w);
+                        for (int i = 0; i < legs.Length; i++) legs[i].localRotation = Quaternion.Slerp(rots[i], legs[i].localRotation, w);
+                    }
+                    else ApplyAutoFootFloorIK(currAvatar, anim);
+                }
+                catch (Exception ex)
+                {
+                    if (!ikErrLoggedOnce)
+                    {
+                        ikErrLoggedOnce = true;
+                        DandadanBootstrap.Log($"ApplyAutoFootFloorIK ERROR: {ex}");
+                    }
+                }
+            }
+            if (legFixOn) { KeepLegsApart(currAvatar, sittingOrDrag || fallAnimRunning); EndLegFix(); }
 
             // Per-model standing arm spread correction (pushes upper arms outward to prevent crossing/clipping into torso)
             if (anim != null && !sittingOrDrag)
@@ -5282,6 +6955,7 @@ namespace DandadanMatePlugin
                 }
                 catch { }
             }
+            UpdatePsychicBigHands(currAvatar); // last: the giant hands grow out of her final arm pose
         }
 
         private void OnGUI()
@@ -5304,8 +6978,18 @@ namespace DandadanMatePlugin
                 borderStrokeTex.SetPixel(0, 0, new Color(0.95f, 0.97f, 1.0f, 0.92f));
                 borderStrokeTex.Apply();
             }
+            if (dividerTex == null)
+            {
+                dividerTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                dividerTex.SetPixel(0, 0, new Color(0.60f, 0.72f, 0.88f, 0.38f));
+                dividerTex.Apply();
+            }
 
+            if (!startupRevealed) // load the bubble's lettering now, or the first line spoken freezes for .2 s
+                GUI.skin.label.CalcMinMaxWidth(new GUIContent($"<size={Mathf.Clamp(Mathf.RoundToInt(cfgBubbleFontSize), 10, 36)}><b>Ow! 痛い</b></size>"), out float _, out float _);
             DrawSpeechBubble();
+            DrawIKDebugOverlay();
+            DrawStandDetectPulse();
             DrawPassthroughIndicator();
 
             if (!showWindow) return;
@@ -5346,12 +7030,14 @@ namespace DandadanMatePlugin
             }
             windowRect.x = Mathf.Clamp(windowRect.x, minMenuX, Mathf.Max(minMenuX, maxMenuX));
             windowRect.y = Mathf.Clamp(windowRect.y, minMenuY, Mathf.Max(minMenuY, maxMenuY));
+            windowRect.x = Mathf.Round(Mathf.Clamp(windowRect.x, minMenuX, Mathf.Max(minMenuX, maxMenuX)));
+            windowRect.y = Mathf.Round(Mathf.Clamp(windowRect.y, minMenuY, Mathf.Max(minMenuY, maxMenuY)));
             GUI.DrawTexture(new Rect(windowRect.x - 2f, windowRect.y - 2f, windowRect.width + 4f, windowRect.height + 4f), borderStrokeTex);
             GUI.DrawTexture(windowRect, opaqueBgTex);
             GUI.DrawTexture(new Rect(windowRect.x, windowRect.y, windowRect.width, 36f), headerBgTex);
             windowRect = GUI.Window(88421, windowRect, DrawWindow, "");
-            windowRect.x = Mathf.Clamp(windowRect.x, minMenuX, Mathf.Max(minMenuX, maxMenuX));
-            windowRect.y = Mathf.Clamp(windowRect.y, minMenuY, Mathf.Max(minMenuY, maxMenuY));
+            windowRect.x = Mathf.Round(Mathf.Clamp(windowRect.x, minMenuX, Mathf.Max(minMenuX, maxMenuX)));
+            windowRect.y = Mathf.Round(Mathf.Clamp(windowRect.y, minMenuY, Mathf.Max(minMenuY, maxMenuY)));
         }
 
         private Texture2D GetOrCreateSpeechBubbleTex()
@@ -5459,6 +7145,101 @@ namespace DandadanMatePlugin
             return speechBubbleTailTex;
         }
 
+        private void DrawIKDebugOverlay()
+        {
+            if (!startupRevealed || !cfgShowIKDebugLines || !ikDbgValid || avatarHidden || hiddenByFullscreen) return;
+            var cam = Camera.main;
+            IntPtr hwnd = GetUnityHwnd();
+            if (cam == null || hwnd == IntPtr.Zero) return;
+            if (!GetWindowRect(hwnd, out RECT wr) || !GetCurrentMonitorInfoEx(out RECT mon, out RECT work, out int _)) return;
+
+            if (ikDbgWhiteTex == null)
+            {
+                ikDbgWhiteTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                ikDbgWhiteTex.SetPixel(0, 0, Color.white);
+                ikDbgWhiteTex.Apply();
+            }
+
+            int winH = Mathf.Max(1, wr.Bottom - wr.Top);
+            float tbScreenY = (wr.Bottom - work.Bottom) * ((float)Screen.height / winH);
+            float tbGuiY = Screen.height - tbScreenY;
+
+            Vector3 avSp = cam.WorldToScreenPoint(ikDbgAvatarPos);
+            Vector3 flSp = cam.WorldToScreenPoint(new Vector3(ikDbgAvatarPos.x, ikDbgFloorWorldY, ikDbgAvatarPos.z));
+            Vector3 lSp = cam.WorldToScreenPoint(ikDbgSoleL);
+            Vector3 rSp = cam.WorldToScreenPoint(ikDbgSoleR);
+            Vector3 laSp = cam.WorldToScreenPoint(ikDbgAnchorWorldL);
+            Vector3 raSp = cam.WorldToScreenPoint(ikDbgAnchorWorldR);
+            Vector3 meshSp = !float.IsPositiveInfinity(ikDbgMeshMinY)
+                ? cam.WorldToScreenPoint(new Vector3(ikDbgAvatarPos.x, ikDbgMeshMinY, ikDbgAvatarPos.z))
+                : flSp;
+
+            float cx = avSp.x;
+            float lineW = 240f;
+            float lx = cx - lineW * 0.5f;
+
+            float flGuiY = Screen.height - flSp.y;
+            float lGuiY = Screen.height - lSp.y;
+            float rGuiY = Screen.height - rSp.y;
+            float meshGuiY = Screen.height - meshSp.y;
+
+            // Closed-loop floor calibration: if FL differs from TB (e.g. camera/GUI viewport offset), correct bias cleanly
+            if (Event.current != null && Event.current.type == EventType.Repaint)
+            {
+                float flErr = flGuiY - tbGuiY; // >0 means FL is below TB
+                if (Mathf.Abs(flErr) > 0.5f && Mathf.Abs(flErr) < 60f)
+                    ikFloorBiasPx = Mathf.Clamp(ikFloorBiasPx + flErr * 0.5f, -40f, 40f);
+                if (!ikDbgLoggedOnce)
+                {
+                    ikDbgLoggedOnce = true;
+                    DandadanBootstrap.Log($"IKDbgDiag: scr={Screen.width}x{Screen.height} camPx={cam.pixelWidth}x{cam.pixelHeight} camPos={cam.transform.position} fov={cam.fieldOfView:F2} wr=({wr.Left},{wr.Top},{wr.Right},{wr.Bottom}) workB={work.Bottom} tbScreenY={tbScreenY:F1} tbGuiY={tbGuiY:F1} flSpY={flSp.y:F1} flGuiY={flGuiY:F1} floorY={ikDbgFloorWorldY:F4} avPos={ikDbgAvatarPos} bias={ikFloorBiasPx:F1}");
+                }
+            }
+
+            Color prevCol = GUI.color;
+
+            // GREEN line = exact Windows Taskbar top edge (work.Bottom)
+            GUI.color = new Color(0.1f, 1f, 0.25f, 0.95f);
+            GUI.DrawTexture(new Rect(lx, tbGuiY - 1f, lineW, 2f), ikDbgWhiteTex);
+
+            // CYAN line = IK Floor Plane (floorY)
+            GUI.color = new Color(0.1f, 0.9f, 1f, 0.90f);
+            GUI.DrawTexture(new Rect(lx + 15f, flGuiY - 1f, lineW - 30f, 2f), ikDbgWhiteTex);
+
+            // MAGENTA line = actual lowest rendered mesh Y (shoe bottom)
+            bool meshClips = meshGuiY > tbGuiY + 1.5f;
+            GUI.color = meshClips ? new Color(1f, 0.15f, 0.15f, 0.95f) : new Color(1f, 0.25f, 0.95f, 0.85f);
+            GUI.DrawTexture(new Rect(lx + 30f, meshGuiY - 1f, lineW - 60f, 2f), ikDbgWhiteTex);
+
+            // Left & Right sole markers (RED if clipping below taskbar, YELLOW if clean)
+            GUI.color = (lGuiY > tbGuiY + 1.5f) ? Color.red : Color.yellow;
+            GUI.DrawTexture(new Rect(lSp.x - 10f, lGuiY - 1.5f, 20f, 3f), ikDbgWhiteTex);
+            GUI.color = (rGuiY > tbGuiY + 1.5f) ? Color.red : Color.yellow;
+            GUI.DrawTexture(new Rect(rSp.x - 10f, rGuiY - 1.5f, 20f, 3f), ikDbgWhiteTex);
+
+            // Planted anchor vertical ticks (ORANGE)
+            GUI.color = new Color(1f, 0.55f, 0.1f, 0.95f);
+            if (footPlantedL) GUI.DrawTexture(new Rect(laSp.x - 1f, tbGuiY - 12f, 2f, 24f), ikDbgWhiteTex);
+            if (footPlantedR) GUI.DrawTexture(new Rect(raSp.x - 1f, tbGuiY - 12f, 2f, 24f), ikDbgWhiteTex);
+
+            // Compact diagnostic HUD placed cleanly to the upper-left of her legs (never overlaps shoes or debug lines!)
+            GUI.color = new Color(0f, 0f, 0f, 0.82f);
+            float hudW = 290f;
+            float hudH = 42f;
+            float hudX = Mathf.Clamp(cx - hudW - 60f, 8f, Mathf.Max(8f, Screen.width - hudW - 8f));
+            float hudY = Mathf.Clamp(tbGuiY - 120f, 8f, Mathf.Max(8f, Screen.height - hudH - 8f));
+            Rect hudRect = new Rect(hudX, hudY, hudW, hudH);
+            GUI.DrawTexture(hudRect, ikDbgWhiteTex);
+            GUI.color = Color.white;
+            float meshErr = meshGuiY - tbGuiY; // >0 means clipping below taskbar!
+            float lErr = lGuiY - tbGuiY;
+            float rErr = rGuiY - tbGuiY;
+            string hud = $"<size=11><color=#44FF66>TB</color>={tbGuiY:F0} <color=#33EEFF>FL</color>={flGuiY:F0} <color=#FF55EE>MESH</color>={meshErr:+0.0;-0.0}px f={ikRunFrameCount}\nL={lErr:+0.0;-0.0}px(x={lSp.x:F0},p={(footPlantedL ? 1 : 0)}) R={rErr:+0.0;-0.0}px(x={rSp.x:F0},p={(footPlantedR ? 1 : 0)})</size>";
+            GUI.Label(new Rect(hudRect.x + 6f, hudRect.y + 3f, hudRect.width - 10f, hudRect.height - 4f), hud);
+
+            GUI.color = prevCol;
+        }
+
         private void DrawSpeechBubble()
         {
             if (!startupRevealed || !cfgShowSpeechBubble || speechBubbleTimer <= 0f || string.IsNullOrEmpty(activeSpeechText) || avatarHidden || hiddenByFullscreen)
@@ -5468,13 +7249,25 @@ namespace DandadanMatePlugin
             if (currAvatar == null || cam == null) return;
 
             float avSc = Mathf.Max(0.15f, currAvatar.transform.lossyScale.y);
-            Vector3 anchorWorld = currAvatar.transform.position + Vector3.up * (1.45f * avSc);
+            Vector3 anchorWorld = currAvatar.transform.position + Vector3.up * (1.50f * avSc);
             var anim = GetCurrentAvatarAnimator();
             if (anim != null)
             {
                 var head = anim.GetBoneTransform(HumanBodyBones.Head);
-                if (head != null) anchorWorld = head.position + Vector3.up * (0.24f * avSc);
+                if (head != null) anchorWorld = head.position + Vector3.up * (0.28f * avSc);
             }
+            // Never let the bubble clip through hair, hat, or raised arms: raise anchor to at least the top of the avatar's rendered mesh bounds
+            float meshMaxY = float.NegativeInfinity;
+            foreach (var smr in currAvatar.GetComponentsInChildren<SkinnedMeshRenderer>())
+            {
+                if (smr != null && smr.enabled && smr.bounds.size.sqrMagnitude > 0.0001f)
+                {
+                    smr.updateWhenOffscreen = true; // exact per-frame box: the default loose one swings up when bent over
+                    if (smr.bounds.max.y > meshMaxY) meshMaxY = smr.bounds.max.y;
+                }
+            }
+            if (!float.IsNegativeInfinity(meshMaxY) && meshMaxY > anchorWorld.y)
+                anchorWorld.y = meshMaxY + 0.03f * avSc;
 
             Vector3 sp = cam.WorldToScreenPoint(anchorWorld);
             if (sp.z <= 0f) return;
@@ -5486,7 +7279,7 @@ namespace DandadanMatePlugin
             // Measure exact rendered pixel width & height via GUIStyle (pixel-perfect symmetric padding on all 4 sides!)
             var gc = new GUIContent(sizedTxt);
             GUI.skin.label.CalcMinMaxWidth(gc, out float _, out float maxW);
-            float innerW = Mathf.Clamp(Mathf.Ceil(maxW) + 2f, 60f, 360f);
+            float innerW = Mathf.Min(Mathf.Ceil(maxW) + 2f, 360f);
             float innerH = Mathf.Ceil(GUI.skin.label.CalcHeight(gc, innerW));
 
             float padX = 18f;
@@ -5497,21 +7290,25 @@ namespace DandadanMatePlugin
             // Match texture's 16px glow margin (out of 256x96 -> 224x64 interior) exactly so interior aligns 1:1 with (bx, by, bw, bh)
             float glowPadX = bw * (16f / 224f);
             float glowPadY = bh * (16f / 64f);
+            float tailW = 28f;
+            float tailH = 19f;
             float bx = Mathf.Clamp(sp.x - bw * 0.5f, glowPadX + 4f, Mathf.Max(glowPadX + 4f, Screen.width - bw - glowPadX - 4f));
-            // Positive BubbleYOffset moves UP, negative moves DOWN (toward model)
-            float by = Mathf.Clamp((Screen.height - sp.y) - bh - cfgBubbleYOffset, glowPadY + 4f, Mathf.Max(glowPadY + 4f, Screen.height - bh - glowPadY - 4f));
+            // Keep bubble + pointer tail strictly above the avatar's head/mesh top (no clipping through the avatar!)
+            float avatarTopGuiY = Screen.height - sp.y;
+            float maxNonClipBy = avatarTopGuiY - bh - tailH - 4f;
+            float desiredBy = avatarTopGuiY - bh - tailH - 6f - Mathf.Max(0f, cfgBubbleYOffset);
+            float minBy = glowPadY + 4f;
+            float by = Mathf.Clamp(Mathf.Min(desiredBy, maxNonClipBy), minBy, Mathf.Max(minBy, Screen.height - bh - tailH - glowPadY - 4f));
 
             Rect glowRect = new Rect(bx - glowPadX, by - glowPadY, bw + glowPadX * 2f, bh + glowPadY * 2f);
             GUI.DrawTexture(glowRect, GetOrCreateSpeechBubbleTex());
 
             // Attached downward triangle pointer aimed directly at the avatar's head
-            float tailW = 28f;
-            float tailH = 19f;
             float tailCenterX = Mathf.Clamp(sp.x, bx + 22f, bx + bw - 22f);
             Rect tailRect = new Rect(tailCenterX - tailW * 0.5f, by + bh - 1f, tailW, tailH);
             GUI.DrawTexture(tailRect, GetOrCreateSpeechBubbleTailTex());
 
-            Rect textRect = new Rect(bx + padX, by + padY, innerW + 4f, innerH + 6f);
+            Rect textRect = new Rect(bx + padX + 2f, by + padY, innerW + 4f, innerH + 6f);
 
             // Soft multi-tap text shadow with Falloff + Intensity via Rich Text (zero stripped GUIStyle setters!)
             float sInt = Mathf.Clamp01(cfgBubbleShadowIntensity);
@@ -5535,6 +7332,54 @@ namespace DandadanMatePlugin
         private static void DrawSectionHeader(string title, string hexColor)
         {
             GUILayout.Label($"<color={hexColor}><b>  {title}</b></color>");
+        }
+
+        private void DrawStandDetectPulse()
+        {
+            if (!cfgShowStandPulse || standPulseTimer <= 0.001f || !startupRevealed || avatarHidden || hiddenByFullscreen) return;
+            var cam = Camera.main;
+            var av = GetCurrentAvatarObject();
+            if (cam == null || av == null) return;
+
+            if (standPulseTex == null)
+            {
+                standPulseTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                standPulseTex.SetPixel(0, 0, Color.white);
+                standPulseTex.Apply();
+            }
+
+            float p = 1f - Mathf.Clamp01(standPulseTimer / StandPulseDuration); // 0 -> 1 over 1.10s
+            float fadeIn = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(p / 0.08f));
+            // Hold full 100% opacity until p=0.58 (~0.55s hold), then fade smoothly to 0
+            float fadeOut = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((p - 0.58f) / 0.42f));
+            float alpha = fadeIn * fadeOut;
+            if (alpha <= 0.01f) return;
+
+            float floorY = ikDbgValid ? ikDbgFloorWorldY : GetTaskbarFloorWorldY(av);
+            Vector3 sp = cam.WorldToScreenPoint(new Vector3(av.transform.position.x, floorY, av.transform.position.z));
+            if (sp.z <= 0.01f) return;
+
+            float gx = sp.x;
+            float gy = Mathf.Min(Screen.height - 4f, Screen.height - sp.y);
+            float sc = Mathf.Max(0.2f, av.transform.lossyScale.y);
+            float expand = Mathf.SmoothStep(0.35f, 1.0f, Mathf.Clamp01(p / 0.22f));
+            float lineW = Mathf.Clamp(260f * sc, 110f, 380f) * expand;
+            float x0 = Mathf.Round(gx - lineW * 0.5f);
+            float y0 = Mathf.Round(gy) - 1f;
+
+            Color prevCol = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            GUI.DrawTexture(new Rect(x0, y0, lineW, 2f), standPulseTex);
+            GUI.color = prevCol;
+        }
+
+        private static Vector2 BeginCleanScrollView(Vector2 scroll, float height)
+        {
+            Color prev = GUI.backgroundColor;
+            GUI.backgroundColor = new Color(0.84f, 0.90f, 1.0f, 1.0f); // bright, easy-to-see vertical scrollbar
+            Vector2 next = GUILayout.BeginScrollView(scroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUI.skin.scrollView, GUILayout.Height(height));
+            GUI.backgroundColor = prev;
+            return next;
         }
 
         private bool DrawTabButton(string label, int tabId, Color activeTint)
@@ -5678,6 +7523,238 @@ namespace DandadanMatePlugin
             ghostCloneAvatarId = 0;
         }
 
+        // Black stroke: a second copy of each body mesh, drawn before the character and slightly fatter, so only its edge shows.
+        // The copies live outside the avatar so the rim / opacity / AO / ghost loops never see them.
+        private void UpdateBlackOutline(GameObject currAvatar)
+        {
+            var partner = tandemInstance != null ? tandemInstance.Root : null;
+            int key = cfgBlackOutline && currAvatar != null ? currAvatar.GetInstanceID() ^ (partner != null ? partner.GetInstanceID() * 31 : 0) : 0;
+            if (key != blackOutlineKey && (key == 0 || !hoverGhostActive)) // the ghost swaps materials, so wait for it to end
+            {
+                blackOutlineKey = key;
+                foreach (var go in blackOutlineClones) if (go != null) Destroy(go);
+                foreach (var m in blackOutlineMeshes) if (m != null) Destroy(m);
+                blackOutlineClones.Clear();
+                blackOutlineMeshes.Clear();
+                if (key != 0)
+                {
+                    AddBlackOutline(currAvatar);
+                    if (partner != null) AddBlackOutline(partner);
+                }
+            }
+            if (blackOutlineKey == 0) return;
+            blackOutlineMat.SetFloat("_OutlineWidth", Mathf.Clamp(cfgBlackOutlineWidth, 0.05f, 1f));
+            bool show = startupRevealed && !avatarHidden && !hiddenByFullscreen && !hoverGhostActive;
+            foreach (var go in blackOutlineClones) if (go != null && go.activeSelf != show) go.SetActive(show);
+        }
+
+        private void AddBlackOutline(GameObject root)
+        {
+            EnsureGhostOutlineMaterials();
+            if (blackOutlineMat == null)
+            {
+                blackOutlineMat = new Material(ghostWhiteOutlineMat) { hideFlags = HideFlags.HideAndDontSave };
+                foreach (var c in new[] { "_Color", "_ShadeColor", "_EmissionColor", "_OutlineColor" }) blackOutlineMat.SetColor(c, Color.black);
+                blackOutlineMat.SetFloat("_ZWrite", 0f);
+                // Render right after opaque body (2000) with front-culling + depth test so ink lines appear
+                // on BOTH the outer silhouette AND overlapping limbs/hair/clothing!
+                blackOutlineMat.renderQueue = 2001;
+            }
+            foreach (var r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (r == null || r.sharedMesh == null) continue;
+                string rn = r.gameObject.name.ToLowerInvariant();
+                if (rn.Contains("ghostoutline") || rn.Contains("sitflash") || rn.Contains("blink")) continue;
+                var orig = r.sharedMaterials;
+                var mesh = BuildCleanGhostMesh(r.sharedMesh);
+                if (mesh == r.sharedMesh) mesh = Instantiate(mesh);
+                blackOutlineMeshes.Add(mesh);
+                var mats = new Material[orig.Length];
+                for (int m = 0; m < orig.Length; m++)
+                {
+                    mats[m] = blackOutlineMat;
+                    // No stroke behind see-through lenses or around the eye and mouth decals
+                    if (m < mesh.subMeshCount && orig[m] != null && (orig[m].name.Contains("_Translucent") || orig[m].name.Contains("_Face_")))
+                        mesh.SetTriangles(new List<int>(), m);
+                }
+                var go = new GameObject("DandadanBlackOutline");
+                DontDestroyOnLoad(go);
+                go.SetActive(false);
+                var clone = go.AddComponent<SkinnedMeshRenderer>();
+                clone.sharedMesh = mesh;
+                clone.bones = r.bones;
+                clone.rootBone = r.rootBone;
+                clone.updateWhenOffscreen = true;
+                clone.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                clone.receiveShadows = false;
+                clone.sharedMaterials = mats;
+                blackOutlineClones.Add(go);
+            }
+        }
+
+        private static Mesh BuildCleanGhostMesh(Mesh src)
+        {
+            if (src == null) return null;
+            try
+            {
+                var verts = src.vertices;
+                if (verts == null || verts.Length == 0) return src;
+
+                // Strip degenerate / origin-collapsed triangles (e.g. hidden props collapsed to (0,0,0))
+                // so MToon _OutlineWidth never extrudes them into a stray white dot below the avatar's feet!
+                bool hasDegenerate = false;
+                for (int s = 0; s < src.subMeshCount && !hasDegenerate; s++)
+                {
+                    var tris = src.GetTriangles(s);
+                    for (int i = 0; i + 2 < tris.Length; i += 3)
+                    {
+                        Vector3 v0 = verts[tris[i]];
+                        Vector3 v1 = verts[tris[i + 1]];
+                        Vector3 v2 = verts[tris[i + 2]];
+                        if (Vector3.Cross(v1 - v0, v2 - v0).sqrMagnitude < 1e-12f)
+                        {
+                            hasDegenerate = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasDegenerate) return src;
+
+                Mesh clean = UnityEngine.Object.Instantiate(src);
+                clean.name = src.name + "_GhostClean";
+                for (int s = 0; s < clean.subMeshCount; s++)
+                {
+                    var tris = src.GetTriangles(s);
+                    var kept = new List<int>(tris.Length);
+                    for (int i = 0; i + 2 < tris.Length; i += 3)
+                    {
+                        int i0 = tris[i], i1 = tris[i + 1], i2 = tris[i + 2];
+                        Vector3 v0 = verts[i0], v1 = verts[i1], v2 = verts[i2];
+                        if (Vector3.Cross(v1 - v0, v2 - v0).sqrMagnitude >= 1e-12f)
+                        {
+                            kept.Add(i0);
+                            kept.Add(i1);
+                            kept.Add(i2);
+                        }
+                    }
+                    clean.SetTriangles(kept, s);
+                }
+                return clean;
+            }
+            catch { return src; }
+        }
+
+        private bool prevSitFlashState = false;
+        private bool sitFlashInit = false;
+        private float sitFlashTimer = 0f;
+        private float sitFlashDuration = 0.50f;
+        private bool sitFlashEntered = true;
+        private Material sitFlashMat = null;
+        private int sitFlashAvatarId = 0;
+        private readonly List<GameObject> sitFlashClones = new List<GameObject>();
+
+        private void UpdateSitTransitionGlow(GameObject currAvatar, bool isSittingNow)
+        {
+            if (currAvatar == null || !startupRevealed || avatarHidden || hiddenByFullscreen) return;
+
+            if (!sitFlashInit)
+            {
+                sitFlashInit = true;
+                prevSitFlashState = isSittingNow;
+                return;
+            }
+
+            if (isSittingNow != prevSitFlashState)
+            {
+                prevSitFlashState = isSittingNow;
+                sitFlashEntered = isSittingNow;
+                sitFlashDuration = isSittingNow ? 0.55f : 0.45f;
+                sitFlashTimer = sitFlashDuration;
+            }
+
+            if (sitFlashTimer <= 0f)
+            {
+                for (int i = 0; i < sitFlashClones.Count; i++)
+                    if (sitFlashClones[i] != null && sitFlashClones[i].activeSelf)
+                        sitFlashClones[i].SetActive(false);
+                return;
+            }
+
+            sitFlashTimer = Mathf.Max(0f, sitFlashTimer - Time.deltaTime);
+
+            // Build clean GPU-skinned MToon outline clone once per avatar (keeps avatar's real materials untouched!)
+            int avId = currAvatar.GetInstanceID();
+            if (sitFlashMat == null)
+            {
+                Shader mtoon = Shader.Find("VRM/MToon");
+                if (mtoon == null) return;
+                sitFlashMat = new Material(mtoon);
+                sitFlashMat.hideFlags = HideFlags.HideAndDontSave;
+                sitFlashMat.SetFloat("_BlendMode", 3f); // TransparentWithZWrite / Transparent
+                sitFlashMat.SetInt("_SrcBlend", 5);     // SrcAlpha
+                sitFlashMat.SetInt("_DstBlend", 10);    // OneMinusSrcAlpha
+                sitFlashMat.SetInt("_ZWrite", 0);
+                sitFlashMat.SetInt("_CullMode", 1);     // Front-face cull -> only back-face outer glow renders!
+                sitFlashMat.SetColor("_Color", new Color(0f, 0f, 0f, 0f));
+                sitFlashMat.SetColor("_ShadeColor", new Color(0f, 0f, 0f, 0f));
+                sitFlashMat.SetFloat("_OutlineWidthMode", 2f); // ScreenCoordinates
+                sitFlashMat.SetFloat("_OutlineColorMode", 0f); // FixedColor
+                sitFlashMat.SetFloat("_OutlineLightingMix", 0f);
+                sitFlashMat.EnableKeyword("MTOON_OUTLINE_WIDTH_SCREEN");
+                sitFlashMat.EnableKeyword("MTOON_OUTLINE_COLOR_FIXED");
+                sitFlashMat.renderQueue = 3100;
+            }
+
+            if (sitFlashAvatarId != avId || sitFlashClones.Count == 0)
+            {
+                for (int i = 0; i < sitFlashClones.Count; i++)
+                    if (sitFlashClones[i] != null) UnityEngine.Object.Destroy(sitFlashClones[i]);
+                sitFlashClones.Clear();
+                sitFlashAvatarId = avId;
+
+                int idx = 0;
+                foreach (var r in currAvatar.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                {
+                    if (r == null || !r.enabled || r.sharedMesh == null) continue;
+                    string rn = r.gameObject.name.ToLowerInvariant();
+                    if (rn.Contains("ghostoutline") || rn.Contains("sitflash") || rn.Contains("blink")) continue;
+                    var orig = r.sharedMaterials;
+                    if (orig == null || orig.Length == 0) continue;
+
+                    var go = new GameObject($"DandadanSitFlash_{idx++}");
+                    go.transform.SetParent(r.transform.parent, false);
+                    go.transform.localPosition = r.transform.localPosition;
+                    go.transform.localRotation = r.transform.localRotation;
+                    go.transform.localScale = r.transform.localScale;
+                    var clone = go.AddComponent<SkinnedMeshRenderer>();
+                    clone.sharedMesh = BuildCleanGhostMesh(r.sharedMesh);
+                    clone.bones = r.bones;
+                    clone.rootBone = r.rootBone;
+                    clone.updateWhenOffscreen = true;
+                    clone.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    clone.receiveShadows = false;
+                    var matArr = new Material[orig.Length];
+                    for (int m = 0; m < orig.Length; m++) matArr[m] = sitFlashMat;
+                    clone.sharedMaterials = matArr;
+                    sitFlashClones.Add(go);
+                }
+            }
+
+            // Smooth pop-in -> fade-out outer glow pulse (Cyan/Seafoam on Sit ENTER, Warm Gold on Sit EXIT)
+            float u = 1f - (sitFlashTimer / Mathf.Max(0.01f, sitFlashDuration));
+            float env = (u < 0.18f) ? (u / 0.18f) : Mathf.Pow(1f - ((u - 0.18f) / 0.82f), 1.6f);
+            Color glowCol = sitFlashEntered
+                ? new Color(0.25f, 1.0f, 0.88f, Mathf.Clamp01(env))
+                : new Color(1.0f, 0.82f, 0.35f, Mathf.Clamp01(env));
+            sitFlashMat.SetColor("_OutlineColor", glowCol);
+            sitFlashMat.SetFloat("_OutlineWidth", Mathf.Lerp(0.05f, 0.95f, env));
+
+            bool show = sitFlashTimer > 0.005f && env > 0.02f;
+            for (int i = 0; i < sitFlashClones.Count; i++)
+                if (sitFlashClones[i] != null && sitFlashClones[i].activeSelf != show)
+                    sitFlashClones[i].SetActive(show);
+        }
+
         private void SetHoverGhostMaterials(GameObject currAvatar, bool enable)
         {
             if (hoverGhostActive == enable && (!enable || savedGhostOrigMats.Count > 0)) return;
@@ -5717,7 +7794,7 @@ namespace DandadanMatePlugin
             {
                 if (r == null || !r.enabled || IsShadowMesh(r)) continue;
                 string rn = r.gameObject.name.ToLowerInvariant();
-                if (rn.Contains("ghostoutline")) continue;
+                if (rn.Contains("ghostoutline") || rn.Contains("sitflash")) continue;
                 if (rn.Contains("blink"))
                 {
                     r.enabled = false;
@@ -5747,7 +7824,7 @@ namespace DandadanMatePlugin
                         go.transform.localRotation = smr.transform.localRotation;
                         go.transform.localScale = smr.transform.localScale;
                         var clone = go.AddComponent<SkinnedMeshRenderer>();
-                        clone.sharedMesh = smr.sharedMesh;
+                        clone.sharedMesh = BuildCleanGhostMesh(smr.sharedMesh);
                         clone.bones = smr.bones;
                         clone.rootBone = smr.rootBone;
                         clone.updateWhenOffscreen = true;
@@ -5834,15 +7911,21 @@ namespace DandadanMatePlugin
             }
             bool justHoveredAvatar = overAvatar && !isHoveringAvatarNow;
             isHoveringAvatarNow = overAvatar;
-            if (justHoveredAvatar && cachedScaleCtrl != null)
+            if (justHoveredAvatar && !fallAnimRunning && cachedScaleCtrl != null && currAvatar != null) // mid-fall the size is squashed by the impact
             {
                 // Prevent a stale targetSize / avatarSizeSlider value from jumping scale the instant cursor hovers the avatar
-                if (GetField(cachedScaleCtrl, "modelRoot") is Transform mr && mr != null && mr.localScale.x > 0.04f)
+                float curS = currAvatar.transform.localScale.x;
+                if (curS > 0.04f)
                 {
-                    float curS = mr.localScale.x;
                     SetField(cachedScaleCtrl, "targetSize", curS);
                     var sl = GetField(cachedScaleCtrl, "avatarSizeSlider") as UnityEngine.UI.Slider;
                     if (sl != null) sl.SetValueWithoutNotify(curS);
+                    try
+                    {
+                        var slh = SaveLoadHandler.Instance;
+                        if (slh != null && slh.data != null) slh.data.avatarSize = curS;
+                    }
+                    catch { }
                 }
             }
 
@@ -5859,7 +7942,7 @@ namespace DandadanMatePlugin
 
             // Hover Ghost Silhouette: white stroke + 0% fill while hovering avatar (suppressed while dragging)
             bool draggingNow = false;
-            var whDrag = FindFirstObjectByType<AvatarWindowHandler>();
+            var whDrag = GetCachedWh();
             if (whDrag != null && GetField(whDrag, "wasDragging") is bool wd && wd) draggingNow = true;
             bool wantGhost = cfgHoverGhostOutline && overAvatar && !draggingNow;
             if (wantGhost != hoverGhostActive)
@@ -5957,11 +8040,109 @@ namespace DandadanMatePlugin
             GUI.color = prevC;
         }
 
+        private readonly Dictionary<string, Texture2D> modelThumbCache = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+
+        private Texture2D GetModelThumbnail(string vrmFileName)
+        {
+            if (string.IsNullOrEmpty(vrmFileName)) return null;
+            if (modelThumbCache.TryGetValue(vrmFileName, out Texture2D cached)) return cached;
+            Texture2D tex = null;
+            try
+            {
+                string stem = Path.GetFileNameWithoutExtension(vrmFileName);
+                string pngPath = Path.Combine(cfgCompassRoot, "vrm_output", stem + "_preview.png");
+                if (File.Exists(pngPath))
+                {
+                    byte[] bytes = File.ReadAllBytes(pngPath);
+                    var icType = Type.GetType("UnityEngine.ImageConversion, UnityEngine.ImageConversionModule");
+                    var loadM = icType?.GetMethod("LoadImage", new[] { typeof(Texture2D), typeof(byte[]), typeof(bool) });
+                    if (loadM != null)
+                    {
+                        var t = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+                        if ((bool)loadM.Invoke(null, new object[] { t, bytes, true }))
+                        {
+                            t.filterMode = FilterMode.Bilinear;
+                            t.wrapMode = TextureWrapMode.Clamp;
+                            tex = t;
+                        }
+                        else Destroy(t);
+                    }
+                }
+            }
+            catch { tex = null; }
+            modelThumbCache[vrmFileName] = tex;
+            return tex;
+        }
+
+        private void DrawModelSwapCard(string label, string vrmFileName, float cardW, float cardH = 116f)
+        {
+            string stem = Path.GetFileNameWithoutExtension(vrmFileName);
+            bool isActive = string.Equals(GetActiveModelKey(), stem, StringComparison.OrdinalIgnoreCase);
+            Texture2D thumb = GetModelThumbnail(vrmFileName);
+
+            Color prevBg = GUI.backgroundColor;
+            if (isActive) GUI.backgroundColor = new Color(0.28f, 0.72f, 0.98f, 1f);
+
+            if (thumb != null)
+            {
+                Rect r = GUILayoutUtility.GetRect(cardW, cardH, GUILayout.Width(cardW), GUILayout.Height(cardH));
+                if (GUI.Button(r, new GUIContent(""), GUI.skin.button))
+                    SwitchAvatarVrm(vrmFileName);
+                Rect imgRect = new Rect(r.x + 4f, r.y + 4f, r.width - 8f, r.height - 28f);
+                GUI.DrawTexture(imgRect, thumb, ScaleMode.ScaleToFit, true);
+                string capHtml = $"<size=10><b>{label}</b></size>";
+                GUI.skin.label.CalcMinMaxWidth(new GUIContent(capHtml), out float _, out float capW);
+                float capX = r.x + Mathf.Max(2f, (r.width - capW) * 0.5f);
+                GUI.Label(new Rect(capX, r.yMax - 23f, Mathf.Min(r.width - 4f, capW + 4f), 21f), capHtml);
+            }
+            else
+            {
+                if (GUILayout.Button(label, GUILayout.Width(cardW)))
+                    SwitchAvatarVrm(vrmFileName);
+            }
+
+            GUI.backgroundColor = prevBg;
+        }
+
+        private void DrawDivider()
+        {
+            GUILayout.Space(5);
+            if (dividerTex != null)
+            {
+                Rect r = GUILayoutUtility.GetRect(410f, 1f, GUILayout.Height(1f));
+                GUI.DrawTexture(r, dividerTex);
+            }
+            GUILayout.Space(5);
+        }
+
+        private static bool DrawToggle(bool val, string label)
+        {
+            Color prevBg = GUI.backgroundColor;
+            GUILayout.BeginHorizontal();
+            GUI.backgroundColor = val ? new Color(0.16f, 0.78f, 0.52f, 1f) : new Color(0.18f, 0.21f, 0.28f, 1f);
+            bool clicked = GUILayout.Button(val ? "ON" : "OFF", GUILayout.Width(38), GUILayout.Height(19));
+            GUI.backgroundColor = prevBg;
+            string cleanLbl = label != null ? label.TrimStart() : "";
+            GUILayout.Label(val ? $"<color=#FFFFFF><b>{cleanLbl}</b></color>" : $"<color=#E2E8F0>{cleanLbl}</color>");
+            GUILayout.EndHorizontal();
+            return clicked ? !val : val;
+        }
+
         private void DrawWindow(int id)
         {
+            // High-contrast button, toggle, label, and textField styling across the entire panel
+            GUI.skin.button.normal.textColor = Color.white;
+            GUI.skin.toggle.normal.textColor = new Color(0.95f, 0.97f, 1.0f, 1.0f);
+            GUI.skin.label.normal.textColor = new Color(0.95f, 0.97f, 1.0f, 1.0f);
+            GUI.skin.textField.normal.textColor = Color.white;
+            Color savedWinBg = GUI.backgroundColor;
+            Color savedWinContent = GUI.contentColor;
+            GUI.contentColor = Color.white;
+            GUI.backgroundColor = new Color(0.36f, 0.44f, 0.58f, 1.0f);
+
             // Draw deep dark header bar ON TOP of Unity's gray window chrome for crisp WCAG AAA contrast
             GUI.DrawTexture(new Rect(2, 2, windowRect.width - 4, 34), headerBgTex);
-            GUI.Label(new Rect(12, 8, windowRect.width - 60, 24), "<size=14><color=#7DD3FC><b>DANDADAN</b></color> <color=#FFFFFF><b>Mate Controls</b></color> <color=#CBD5E1>(Ctrl+Alt+M)</color></size>");
+            GUI.Label(new Rect(12, 8, windowRect.width - 60, 24), $"<size=14><color=#7DD3FC><b>DANDADAN</b></color> <color=#FFFFFF><b>Mate Controls</b></color> <color=#CBD5E1>{hkMenu.FormatParen()}</color></size>");
             Color prevClose = GUI.backgroundColor;
             GUI.backgroundColor = new Color(0.85f, 0.25f, 0.30f, 1f);
             if (GUI.Button(new Rect(windowRect.width - 32, 7, 24, 24), new GUIContent("X"), GUI.skin.button)) showWindow = false;
@@ -5981,27 +8162,31 @@ namespace DandadanMatePlugin
 
             if (activeTab == 0)
             {
-                visualsScroll = GUILayout.BeginScrollView(visualsScroll, GUILayout.Height(555));
+                visualsScroll = BeginCleanScrollView(visualsScroll, 555f);
+
+                bool newDev = DrawToggle(cfgShowDevControls, " Advanced / Dev Pose Tuning");
+                if (newDev != cfgShowDevControls) { cfgShowDevControls = newDev; SaveConfig(); }
 
                 GUILayout.BeginVertical("box");
                 DrawSectionHeader("DISPLAY & QUICK ACTIONS", "#67E8F9");
-                bool newShadows = GUILayout.Toggle(cfgDisableShadows, " Disable Cast & Floor Shadows (keeps Ultra AA)");
+                bool newShadows = DrawToggle(cfgDisableShadows, " Disable Cast & Floor Shadows (keeps Ultra AA)");
                 if (newShadows != cfgDisableShadows) { cfgDisableShadows = newShadows; ApplyShadowSettings(); SaveConfig(); }
 
-                bool newHusbando = GUILayout.Toggle(cfgAutoHusbando, " Auto-Husbando for Male Characters");
+                bool newHusbando = DrawToggle(cfgAutoHusbando, " Auto-Husbando for Other Male Models");
                 if (newHusbando != cfgAutoHusbando) { cfgAutoHusbando = newHusbando; if (newHusbando) CheckAutoHusbandoFromSettings(); SaveConfig(); }
 
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button(avatarHidden ? "Show (Ctrl+Alt+V)" : "Hide (Ctrl+Alt+V)")) ToggleHideAvatar();
-                if (GUILayout.Button(avatarFrozen ? "Unfreeze (Ctrl+Alt+F)" : "Freeze (Ctrl+Alt+F)")) ToggleFreezeFrame();
-                if (GUILayout.Button("Next Mon", GUILayout.Width(86))) MoveToNextMonitor();
+                if (GUILayout.Button(avatarHidden ? $"Show{hkHide.FormatParen()}" : $"Hide{hkHide.FormatParen()}")) ToggleHideAvatar();
+                if (GUILayout.Button(avatarFrozen ? $"Unfreeze{hkFreeze.FormatParen()}" : $"Freeze{hkFreeze.FormatParen()}")) ToggleFreezeFrame();
+                if (GUILayout.Button("Next Monitor", GUILayout.Width(104))) MoveToNextMonitor();
                 GUILayout.EndHorizontal();
                 if (DrawSlider("Opacity", ref cfgModelOpacity, 0.05f, 1.0f, 1.0f))
                 {
                     ApplyOpacity();
                     SaveConfig();
                 }
-                bool newGhost = GUILayout.Toggle(cfgHoverGhostOutline, " Hover Ghost Silhouette (white stroke, 0% fill)");
+                DrawDivider();
+                bool newGhost = DrawToggle(cfgHoverGhostOutline, " Hover Ghost Silhouette (white stroke, 0% fill)");
                 if (newGhost != cfgHoverGhostOutline)
                 {
                     cfgHoverGhostOutline = newGhost;
@@ -6017,7 +8202,7 @@ namespace DandadanMatePlugin
                         SaveConfig();
                     }
                 }
-                bool newPass = GUILayout.Toggle(cfgClickPassthrough, " Click Passthrough (MMB on avatar toggles)");
+                bool newPass = DrawToggle(cfgClickPassthrough, " Click Passthrough (MMB on avatar toggles)");
                 if (newPass != cfgClickPassthrough)
                 {
                     cfgClickPassthrough = newPass;
@@ -6027,18 +8212,38 @@ namespace DandadanMatePlugin
                 }
                 if (GetActiveCharacterKey() == "momo")
                 {
+                    DrawDivider();
                     GUILayout.BeginHorizontal();
-                    bool newBH = GUILayout.Toggle(cfgShowBigHands, " Psychic Giant Hands");
+                    bool newBH = DrawToggle(cfgShowBigHands, " Psychic Giant Hands");
                     if (newBH != cfgShowBigHands) { cfgShowBigHands = newBH; SaveConfig(); }
-                    bool newAutoBH = GUILayout.Toggle(cfgAutoBigHands, " Auto on Psychic Anims");
+                    bool newAutoBH = DrawToggle(cfgAutoBigHands, " Auto on Psychic Anims");
                     if (newAutoBH != cfgAutoBigHands) { cfgAutoBigHands = newAutoBH; SaveConfig(); }
                     GUILayout.EndHorizontal();
+                    GUILayout.BeginHorizontal();
+                    int pIdx = Mathf.Clamp(cfgBigHandPoseMode, 0, PsychicHand.PoseNames.Length - 1);
+                    GUILayout.Label("Hand Pose", GUILayout.Width(80));
+                    if (GUILayout.Button($"< {PsychicHand.PoseNames[pIdx]} >"))
+                    {
+                        cfgBigHandPoseMode = (pIdx + 1) % PsychicHand.PoseNames.Length;
+                        SaveConfig();
+                    }
+                    GUILayout.EndHorizontal();
                     bool bhChg = DrawSlider("Hand Size", ref cfgBigHandSize, 0.5f, 1.6f, 1f);
-                    bhChg |= DrawSlider("Hand Fill", ref cfgBigHandFill, 0.05f, 0.6f, 0.22f);
                     bhChg |= DrawSlider("Hand Glow", ref cfgBigHandGlow, 0f, 1f, 0.6f);
-                    bhChg |= DrawSlider("Hand Rim", ref cfgBigHandRim, 0f, 1.5f, 0.75f);
+                    if (cfgShowDevControls)
+                    {
+                        bhChg |= DrawSlider("Hand Fill", ref cfgBigHandFill, 0.05f, 0.6f, 0.22f);
+                        bhChg |= DrawSlider("Hand Rim", ref cfgBigHandRim, 0f, 1.5f, 0.75f);
+                        bhChg |= DrawSlider("Arm Reach", ref cfgBigHandReach, 0.05f, 0.8f, 0.30f);
+                        bhChg |= DrawSlider("Arm Follow", ref cfgBigHandFollow, 0f, 1f, 0.6f);
+                        bhChg |= DrawSlider("Arm Wrap", ref cfgBigHandWrap, 0.6f, 2f, 1f);
+                    }
                     if (bhChg) SaveConfig();
                 }
+                DrawDivider();
+                bool newBlack = DrawToggle(cfgBlackOutline, " Black Outline (all characters)");
+                if (newBlack != cfgBlackOutline) { cfgBlackOutline = newBlack; SaveConfig(); }
+                if (cfgBlackOutline && DrawSlider("Outline Width", ref cfgBlackOutlineWidth, 0.05f, 1f, 0.204f)) SaveConfig();
                 bool scaleLimChg = false;
                 if (DrawSlider("Min Scale", ref cfgMinAvatarScale, 0.05f, 1.5f, 0.08f))
                 {
@@ -6070,70 +8275,76 @@ namespace DandadanMatePlugin
                     bool onAppWin = IsSittingOnAppWindow();
                     GUILayout.Label(hasSitPose
                         ? $"<color=#BAE6FD>Active [{GetResolutionProfileKey()}{(onAppWin ? " | Window" : " | Taskbar")}]: <b>{GetActiveModelKey()}</b> / <b>{activeSitClipKey}</b></color>"
-                        : $"<color=#94A3B8>Sit Pose [{GetResolutionProfileKey()}]: None (default fallback)</color>");
-                    string resKeyNow = GetResolutionProfileKey();
-                    float resBias = cfgResSitBias.TryGetValue(resKeyNow, out float rbNow) ? rbNow : 0f;
-                    if (DrawSlider("Res Y Bias", ref resBias, -0.5f, 0.5f, 0f))
+                        : $"<color=#CBD5E1>Sit Pose [{GetResolutionProfileKey()}]: None (default fallback)</color>");
+                    if (cfgShowDevControls)
                     {
-                        cfgResSitBias[resKeyNow] = resBias;
-                        if (hasSitPose)
+                        string resKeyNow = GetResolutionProfileKey();
+                        float resBias = cfgResSitBias.TryGetValue(resKeyNow, out float rbNow) ? rbNow : 0f;
+                        if (DrawSlider("Res Y Bias", ref resBias, -0.5f, 0.5f, 0f))
                         {
-                            ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
-                            sliderTextBufs.Remove("Sit Y-Off");
+                            cfgResSitBias[resKeyNow] = resBias;
+                            if (hasSitPose)
+                            {
+                                ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
+                                sliderTextBufs.Remove("Sit Y-Off");
+                            }
+                            SaveConfig();
                         }
-                        SaveConfig();
-                    }
-                    if (DrawSlider("Win Sit Bias", ref cfgWinSitBias, -0.35f, 0.35f, 0f))
-                    {
-                        if (hasSitPose && onAppWin)
+                        if (DrawSlider("Win Sit Bias", ref cfgWinSitBias, -0.35f, 0.35f, 0f))
                         {
-                            ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
-                            sliderTextBufs.Remove("Sit Y-Off");
+                            if (hasSitPose && onAppWin)
+                            {
+                                ApplySitYOffsetDirect(GetSavedSitYOffset(activeSitClipKey));
+                                sliderTextBufs.Remove("Sit Y-Off");
+                            }
+                            SaveConfig();
                         }
-                        SaveConfig();
                     }
                     GUILayout.BeginHorizontal();
-                    bool newFall = GUILayout.Toggle(cfgFallOnWindowMax, " Fall & Splat on Window Maximize");
+                    bool newFall = DrawToggle(cfgFallOnWindowMax, " Fall & Splat on Window Maximize");
                     if (newFall != cfgFallOnWindowMax) { cfgFallOnWindowMax = newFall; SaveConfig(); }
                     if (GUILayout.Button("Test Fall", GUILayout.Width(74)) && !fallAnimRunning)
                         StartCoroutine(WindowFallAndSplatCo());
                     GUILayout.EndHorizontal();
-                    float sitVal = GetSavedSitYOffset(activeSitClipKey);
-                    if (DrawSlider("Sit Y-Off", ref sitVal, -0.5f, 0.5f, 0f))
+                    if (cfgShowDevControls)
                     {
-                        ApplySitYOffsetDirect(sitVal);
-                        SetSavedSitYOffset(activeSitClipKey, sitVal);
-                        SaveConfig();
-                    }
-                    if (hasSitPose)
-                    {
-                        float spV = GetSavedSitBone(cfgPerSitSpine, activeSitClipKey);
-                        if (DrawSlider("Sit Spine", ref spV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitSpine, activeSitClipKey, spV); SaveConfig(); }
-                        float llV = GetSavedSitBone(cfgPerSitLLeg, activeSitClipKey);
-                        if (DrawSlider("Sit L-Leg", ref llV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitLLeg, activeSitClipKey, llV); SaveConfig(); }
-                        float rlV = GetSavedSitBone(cfgPerSitRLeg, activeSitClipKey);
-                        if (DrawSlider("Sit R-Leg", ref rlV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitRLeg, activeSitClipKey, rlV); SaveConfig(); }
-                        float laV = GetSavedSitBone(cfgPerSitLArm, activeSitClipKey);
-                        if (DrawSlider("Sit L-Arm", ref laV, -45f, 45f, 0f)) { SetSavedSitBone(cfgPerSitLArm, activeSitClipKey, laV); SaveConfig(); }
-                        float raV = GetSavedSitBone(cfgPerSitRArm, activeSitClipKey);
-                        if (DrawSlider("Sit R-Arm", ref raV, -45f, 45f, 0f)) { SetSavedSitBone(cfgPerSitRArm, activeSitClipKey, raV); SaveConfig(); }
+                        float sitVal = GetSavedSitYOffset(activeSitClipKey);
+                        if (DrawSlider("Sit Y-Off", ref sitVal, -0.5f, 0.5f, 0f))
+                        {
+                            ApplySitYOffsetDirect(sitVal);
+                            SetSavedSitYOffset(activeSitClipKey, sitVal);
+                            SaveConfig();
+                        }
+                        if (hasSitPose)
+                        {
+                            float spV = GetSavedSitBone(cfgPerSitSpine, activeSitClipKey);
+                            if (DrawSlider("Sit Spine", ref spV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitSpine, activeSitClipKey, spV); SaveConfig(); }
+                            float llV = GetSavedSitBone(cfgPerSitLLeg, activeSitClipKey);
+                            if (DrawSlider("Sit L-Leg", ref llV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitLLeg, activeSitClipKey, llV); SaveConfig(); }
+                            float rlV = GetSavedSitBone(cfgPerSitRLeg, activeSitClipKey);
+                            if (DrawSlider("Sit R-Leg", ref rlV, -35f, 35f, 0f)) { SetSavedSitBone(cfgPerSitRLeg, activeSitClipKey, rlV); SaveConfig(); }
+                            float laV = GetSavedSitBone(cfgPerSitLArm, activeSitClipKey);
+                            if (DrawSlider("Sit L-Arm", ref laV, -45f, 45f, 0f)) { SetSavedSitBone(cfgPerSitLArm, activeSitClipKey, laV); SaveConfig(); }
+                            float raV = GetSavedSitBone(cfgPerSitRArm, activeSitClipKey);
+                            if (DrawSlider("Sit R-Arm", ref raV, -45f, 45f, 0f)) { SetSavedSitBone(cfgPerSitRArm, activeSitClipKey, raV); SaveConfig(); }
 
-                        GUILayout.BeginHorizontal();
-                        bool curLH = cfgPerSitLockHead.TryGetValue(activeSitClipKey, out bool lh0) && lh0;
-                        bool newLH = GUILayout.Toggle(curLH, " Lock Head");
-                        if (newLH != curLH) { cfgPerSitLockHead[activeSitClipKey] = newLH; SaveConfig(); }
-                        bool curLLF = cfgPerSitLockLFoot.TryGetValue(activeSitClipKey, out bool llf0) && llf0;
-                        bool newLLF = GUILayout.Toggle(curLLF, " Lock L-Foot");
-                        if (newLLF != curLLF) { cfgPerSitLockLFoot[activeSitClipKey] = newLLF; SaveConfig(); }
-                        bool curLRF = cfgPerSitLockRFoot.TryGetValue(activeSitClipKey, out bool lrf0) && lrf0;
-                        bool newLRF = GUILayout.Toggle(curLRF, " Lock R-Foot");
-                        if (newLRF != curLRF) { cfgPerSitLockRFoot[activeSitClipKey] = newLRF; SaveConfig(); }
-                        GUILayout.EndHorizontal();
+                            GUILayout.BeginHorizontal();
+                            bool curLH = cfgPerSitLockHead.TryGetValue(activeSitClipKey, out bool lh0) && lh0;
+                            bool newLH = DrawToggle(curLH, " Lock Head");
+                            if (newLH != curLH) { cfgPerSitLockHead[activeSitClipKey] = newLH; SaveConfig(); }
+                            bool curLLF = cfgPerSitLockLFoot.TryGetValue(activeSitClipKey, out bool llf0) && llf0;
+                            bool newLLF = DrawToggle(curLLF, " Lock L-Foot");
+                            if (newLLF != curLLF) { cfgPerSitLockLFoot[activeSitClipKey] = newLLF; SaveConfig(); }
+                            bool curLRF = cfgPerSitLockRFoot.TryGetValue(activeSitClipKey, out bool lrf0) && lrf0;
+                            bool newLRF = DrawToggle(curLRF, " Lock R-Foot");
+                            if (newLRF != curLRF) { cfgPerSitLockRFoot[activeSitClipKey] = newLRF; SaveConfig(); }
+                            GUILayout.EndHorizontal();
+                        }
                     }
                 }
                 bool clipPose = GetSavedSitClip(activeSitClipKey);
                 string clipLbl = string.IsNullOrEmpty(activeSitClipKey) ? " Clip Sitting Model Behind Taskbar" : $" Full 2D Clip Behind Taskbar ({activeSitClipKey})";
-                bool newClipTb = GUILayout.Toggle(clipPose, clipLbl);
+                bool newClipTb = DrawToggle(clipPose, clipLbl);
                 if (newClipTb != clipPose && !string.IsNullOrEmpty(activeSitClipKey))
                 {
                     cfgPerSitClip[activeSitClipKey] = newClipTb;
@@ -6141,9 +8352,9 @@ namespace DandadanMatePlugin
                 }
                 if (!clipPose)
                 {
-                    bool new3d = GUILayout.Toggle(cfgEnable3DTaskbarDepth, " 3D Taskbar Depth Slice (hide back skirt behind taskbar)");
+                    bool new3d = DrawToggle(cfgEnable3DTaskbarDepth, " 3D Taskbar Depth Slice (hide back skirt behind taskbar)");
                     if (new3d != cfgEnable3DTaskbarDepth) { cfgEnable3DTaskbarDepth = new3d; SaveConfig(); }
-                    if (cfgEnable3DTaskbarDepth && !string.IsNullOrEmpty(activeSitClipKey))
+                    if (cfgShowDevControls && cfgEnable3DTaskbarDepth && !string.IsNullOrEmpty(activeSitClipKey))
                     {
                         float dzV = GetSavedSitBone(cfgPerSitDepthZ, activeSitClipKey);
                         if (DrawSlider("Taskbar Depth Z", ref dzV, -0.5f, 0.5f, 0f))
@@ -6160,139 +8371,159 @@ namespace DandadanMatePlugin
                     }
                 }
 
-                bool newSnap = GUILayout.Toggle(cfgSnapToTaskbarTop, " Snap Standing to Taskbar Top (outside sitting)");
+                bool newSnap = DrawToggle(cfgSnapToTaskbarTop, " Snap Standing to Taskbar Top (outside sitting)");
                 if (newSnap != cfgSnapToTaskbarTop) { cfgSnapToTaskbarTop = newSnap; SaveConfig(); }
                 if (cfgSnapToTaskbarTop)
                 {
                     if (DrawSlider("Stand Y-Off", ref cfgStandYOffset, -0.5f, 0.5f, 0f))
                         SaveConfig();
                 }
-                bool newFootIK = GUILayout.Toggle(cfgAutoFootFloorIK, " Auto Foot Floor IK (flat soles when grounded)");
+                bool newFootIK = DrawToggle(cfgAutoFootFloorIK, " Auto Foot Floor IK (flat soles when grounded)");
                 if (newFootIK != cfgAutoFootFloorIK) { cfgAutoFootFloorIK = newFootIK; SaveConfig(); }
-                if (DrawSlider("Foot Pitch", ref cfgFootPitch, -30f, 30f, 0f))
-                    SaveConfig();
+                bool newStandPulse = DrawToggle(cfgShowStandPulse, " Foot Landing Pulse Line (taskbar detect)");
+                if (newStandPulse != cfgShowStandPulse) { cfgShowStandPulse = newStandPulse; SaveConfig(); }
+                if (cfgShowDevControls)
+                {
+                    bool newIKDbg = DrawToggle(cfgShowIKDebugLines, " Show IK Floor Debug Lines (TB/Floor/Soles)");
+                    if (newIKDbg != cfgShowIKDebugLines) { cfgShowIKDebugLines = newIKDbg; SaveConfig(); }
+                    if (DrawSlider("Foot Pitch", ref cfgFootPitch, -30f, 30f, 0f))
+                        SaveConfig();
+                }
                 GUILayout.EndVertical();
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
                 string activeMk = GetActiveModelKey();
                 bool isCatModel = activeMk.IndexOf("TurboGranny", StringComparison.OrdinalIgnoreCase) >= 0;
-                DrawSectionHeader($"MODEL POSE & LIMITS ({activeMk})", "#6EE7B7");
-                bool newNoHeadTrack = GUILayout.Toggle(cfgDisableCursorHeadTracking, " Disable Cursor -> Head Tracking");
+                DrawSectionHeader(cfgShowDevControls ? $"MODEL POSE & LIMITS ({activeMk})" : "MOUSE REACTIONS", "#6EE7B7");
+                bool newNoHeadTrack = DrawToggle(cfgDisableCursorHeadTracking, " Disable Cursor -> Head Tracking");
                 if (newNoHeadTrack != cfgDisableCursorHeadTracking)
                 {
                     cfgDisableCursorHeadTracking = newNoHeadTrack;
                     ApplyCursorHeadTracking();
                     SaveConfig();
                 }
-                bool newNoSpineTrack = GUILayout.Toggle(cfgDisableCursorSpineTracking, " Disable Cursor -> Torso Tracking (global)");
+                bool newNoSpineTrack = DrawToggle(cfgDisableCursorSpineTracking, " Disable Cursor -> Torso Tracking (global)");
                 if (newNoSpineTrack != cfgDisableCursorSpineTracking)
                 {
                     cfgDisableCursorSpineTracking = newNoSpineTrack;
                     ApplyCursorHeadTracking();
                     SaveConfig();
                 }
-                float headMaxRot = GetModelHeadMaxRot();
-                if (DrawSlider("Head Rot Max", ref headMaxRot, 0f, 90f, isCatModel ? 22f : 90f))
+                bool newDisableGroin = DrawToggle(cfgDisableGroinCover, " Disable Groin-Cover Hover Reaction");
+                if (newDisableGroin != cfgDisableGroinCover)
                 {
-                    cfgModelHeadMaxRot[activeMk] = headMaxRot;
+                    cfgDisableGroinCover = newDisableGroin;
+                    ApplyGroinCoverSetting(GetCurrentAvatarAnimator());
                     SaveConfig();
                 }
-                float spineMaxRot = GetModelSpineMaxRot();
-                if (DrawSlider("Spine Rot Max", ref spineMaxRot, 0f, 90f, isCatModel ? 18f : 90f))
+                if (cfgShowDevControls)
                 {
-                    cfgModelSpineMaxRot[activeMk] = spineMaxRot;
-                    SaveConfig();
-                }
-                float headPitch = GetModelHeadPitch();
-                if (DrawSlider("Head Pitch", ref headPitch, -45f, 45f, isCatModel ? 12f : 0f))
-                {
-                    cfgModelHeadPitch[activeMk] = headPitch;
-                    SaveConfig();
-                }
-                float headYaw = GetModelHeadYaw();
-                if (DrawSlider("Head Yaw", ref headYaw, -60f, 60f, 0f))
-                {
-                    cfgModelHeadYaw[activeMk] = headYaw;
-                    SaveConfig();
-                }
-                float headRoll = GetModelHeadRoll();
-                if (DrawSlider("Head Roll", ref headRoll, -45f, 45f, 0f))
-                {
-                    cfgModelHeadRoll[activeMk] = headRoll;
-                    SaveConfig();
-                }
-                float bodyPitch = GetModelBodyPitch();
-                if (DrawSlider("Body Pitch", ref bodyPitch, -45f, 45f, 0f))
-                {
-                    cfgModelBodyPitch[activeMk] = bodyPitch;
-                    SaveConfig();
-                }
-                if (coatChains.Count > 0)
-                {
-                    if (DrawSlider("Coat Lap Lift", ref cfgCoatLapLift, 0f, 1.5f, 0.85f))
+                    float headMaxRot = GetModelHeadMaxRot();
+                    if (DrawSlider("Head Rot Max", ref headMaxRot, 0f, 90f, isCatModel ? 22f : 90f))
+                    {
+                        cfgModelHeadMaxRot[activeMk] = headMaxRot;
                         SaveConfig();
-                }
-                float armSpread = cfgModelStandArmSpread.TryGetValue(activeMk, out float asv) ? asv : 0f;
-                if (DrawSlider("Arm Spread", ref armSpread, -30f, 30f, 0f))
-                {
-                    cfgModelStandArmSpread[activeMk] = armSpread;
-                    SaveConfig();
+                    }
+                    float spineMaxRot = GetModelSpineMaxRot();
+                    if (DrawSlider("Spine Rot Max", ref spineMaxRot, 0f, 90f, isCatModel ? 18f : 90f))
+                    {
+                        cfgModelSpineMaxRot[activeMk] = spineMaxRot;
+                        SaveConfig();
+                    }
+                    float headPitch = GetModelHeadPitch();
+                    if (DrawSlider("Head Pitch", ref headPitch, -45f, 45f, isCatModel ? 12f : 0f))
+                    {
+                        cfgModelHeadPitch[activeMk] = headPitch;
+                        SaveConfig();
+                    }
+                    float headYaw = GetModelHeadYaw();
+                    if (DrawSlider("Head Yaw", ref headYaw, -60f, 60f, 0f))
+                    {
+                        cfgModelHeadYaw[activeMk] = headYaw;
+                        SaveConfig();
+                    }
+                    float headRoll = GetModelHeadRoll();
+                    if (DrawSlider("Head Roll", ref headRoll, -45f, 45f, 0f))
+                    {
+                        cfgModelHeadRoll[activeMk] = headRoll;
+                        SaveConfig();
+                    }
+                    float bodyPitch = GetModelBodyPitch();
+                    if (DrawSlider("Body Pitch", ref bodyPitch, -45f, 45f, 0f))
+                    {
+                        cfgModelBodyPitch[activeMk] = bodyPitch;
+                        SaveConfig();
+                    }
+                    if (coatChains.Count > 0)
+                    {
+                        if (DrawSlider("Coat Lap Lift", ref cfgCoatLapLift, 0f, 1.5f, 0.85f))
+                            SaveConfig();
+                    }
+                    float armSpread = cfgModelStandArmSpread.TryGetValue(activeMk, out float asv) ? asv : 0f;
+                    if (DrawSlider("Arm Spread", ref armSpread, -30f, 30f, 0f))
+                    {
+                        cfgModelStandArmSpread[activeMk] = armSpread;
+                        SaveConfig();
+                    }
                 }
                 GUILayout.EndVertical();
 
-                GUILayout.Space(4);
-                GUILayout.BeginVertical("box");
-                GUILayout.BeginHorizontal();
-                DrawSectionHeader("FACIAL EXPRESSIONS (16x16)", "#F9A8D4");
-                if (GUILayout.Button(manualEyeRow < 0 && manualMouthRow < 0 ? "[Auto]" : "Auto", GUILayout.Width(56)))
+                if (cfgShowDevControls)
                 {
-                    manualEyeRow = -1;
-                    manualMouthRow = -1;
-                    SetFaceAtlasRows(GetCurrentAvatarObject(), 0, 0);
-                }
-                GUILayout.EndHorizontal();
-                GUILayout.Label($"<size=11><color=#CBD5E1>Eyes ({(manualEyeRow < 0 ? "Auto" : manualEyeRow.ToString())}):</color></size>");
-                for (int r0 = 0; r0 < 16; r0 += 8)
-                {
+                    GUILayout.Space(4);
+                    GUILayout.BeginVertical("box");
                     GUILayout.BeginHorizontal();
-                    for (int ei = r0; ei < r0 + 8; ei++)
+                    DrawSectionHeader("FACIAL EXPRESSIONS (16x16)", "#F9A8D4");
+                    if (GUILayout.Button(manualEyeRow < 0 && manualMouthRow < 0 ? "[Auto]" : "Auto", GUILayout.Width(56)))
                     {
-                        if (GUILayout.Button(manualEyeRow == ei ? $"[{ei}]" : ei.ToString(), GUILayout.Height(22)))
-                        {
-                            manualEyeRow = (manualEyeRow == ei) ? -1 : ei;
-                            SetFaceAtlasRows(GetCurrentAvatarObject(), manualEyeRow < 0 ? 0 : manualEyeRow, manualMouthRow);
-                        }
+                        manualEyeRow = -1;
+                        manualMouthRow = -1;
+                        SetFaceAtlasRows(GetCurrentAvatarObject(), 0, 0);
                     }
                     GUILayout.EndHorizontal();
-                }
-                GUILayout.Label($"<size=11><color=#CBD5E1>Mouth ({(manualMouthRow < 0 ? "Auto" : manualMouthRow.ToString())}):</color></size>");
-                for (int r0 = 0; r0 < 15; r0 += 8)
-                {
-                    GUILayout.BeginHorizontal();
-                    for (int mi = r0; mi < Mathf.Min(15, r0 + 8); mi++)
+                    GUILayout.Label($"<size=11><color=#CBD5E1>Eyes ({(manualEyeRow < 0 ? "Auto" : manualEyeRow.ToString())}):</color></size>");
+                    for (int r0 = 0; r0 < 16; r0 += 8)
                     {
-                        if (GUILayout.Button(manualMouthRow == mi ? $"[{mi}]" : mi.ToString(), GUILayout.Height(22)))
+                        GUILayout.BeginHorizontal();
+                        for (int ei = r0; ei < r0 + 8; ei++)
                         {
-                            manualMouthRow = (manualMouthRow == mi) ? -1 : mi;
-                            SetFaceAtlasRows(GetCurrentAvatarObject(), manualEyeRow, manualMouthRow < 0 ? 0 : manualMouthRow);
+                            if (GUILayout.Button(manualEyeRow == ei ? $"[{ei}]" : ei.ToString(), GUILayout.Height(22)))
+                            {
+                                manualEyeRow = (manualEyeRow == ei) ? -1 : ei;
+                                SetFaceAtlasRows(GetCurrentAvatarObject(), manualEyeRow < 0 ? 0 : manualEyeRow, manualMouthRow, false);
+                            }
                         }
+                        GUILayout.EndHorizontal();
                     }
-                    GUILayout.EndHorizontal();
+                    GUILayout.Label($"<size=11><color=#CBD5E1>Mouth ({(manualMouthRow < 0 ? "Auto" : manualMouthRow.ToString())}):</color></size>");
+                    for (int r0 = 0; r0 < 15; r0 += 8)
+                    {
+                        GUILayout.BeginHorizontal();
+                        for (int mi = r0; mi < Mathf.Min(15, r0 + 8); mi++)
+                        {
+                            if (GUILayout.Button(manualMouthRow == mi ? $"[{mi}]" : mi.ToString(), GUILayout.Height(22)))
+                            {
+                                manualMouthRow = (manualMouthRow == mi) ? -1 : mi;
+                                SetFaceAtlasRows(GetCurrentAvatarObject(), manualEyeRow, manualMouthRow < 0 ? 0 : manualMouthRow, false);
+                            }
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                    GUILayout.EndVertical();
                 }
-                GUILayout.EndVertical();
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
                 DrawSectionHeader("COLOR CORRECTION", "#FCD34D");
-                bool newCC = GUILayout.Toggle(cfgEnableColorGrading, " Enable Color Grading");
+                bool newCC = DrawToggle(cfgEnableColorGrading, " Enable Color Grading");
                 if (newCC != cfgEnableColorGrading) { cfgEnableColorGrading = newCC; ApplyColorCorrection(); SaveConfig(); }
 
-                if (DrawSlider("Exposure", ref cfgExposure, -2f, 2f, 0f) |
-                    DrawSlider("Gamma", ref cfgGamma, -1f, 1f, 0f) |
-                    DrawSlider("Contrast", ref cfgContrast, -50f, 50f, 0f) |
-                    DrawSlider("Saturation", ref cfgSaturation, -100f, 100f, 0f) |
-                    DrawSlider("Vibrance", ref cfgVibrance, -100f, 100f, 0f) |
+                if (DrawSlider("Exposure", ref cfgExposure, -2f, 2f, 0.066f) |
+                    DrawSlider("Gamma", ref cfgGamma, -1f, 1f, -0.055f) |
+                    DrawSlider("Contrast", ref cfgContrast, -50f, 50f, 10.989f) |
+                    DrawSlider("Saturation", ref cfgSaturation, -100f, 100f, 9.89f) |
+                    DrawSlider("Vibrance", ref cfgVibrance, -100f, 100f, -50.549f) |
                     DrawSlider("Temperature", ref cfgTemperature, -50f, 50f, 0f) |
                     DrawSlider("Tint", ref cfgTint, -50f, 50f, 0f) |
                     DrawSlider("Light Mult", ref cfgLightMultiplier, 0f, 2.5f, 1f))
@@ -6300,7 +8531,16 @@ namespace DandadanMatePlugin
                     ApplyColorCorrection();
                     SaveConfig();
                 }
-                if (GUILayout.Button("Reset Color Correction"))
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Reset Defaults"))
+                {
+                    cfgExposure = 0.066f; cfgGamma = -0.055f; cfgContrast = 10.989f; cfgSaturation = 9.89f;
+                    cfgVibrance = -50.549f; cfgTemperature = 0f; cfgTint = 0f; cfgLightMultiplier = 1f;
+                    sliderTextBufs.Clear();
+                    ApplyColorCorrection();
+                    SaveConfig();
+                }
+                if (GUILayout.Button("Reset to Zero"))
                 {
                     cfgExposure = 0f; cfgGamma = 0f; cfgContrast = 0f; cfgSaturation = 0f;
                     cfgVibrance = 0f; cfgTemperature = 0f; cfgTint = 0f; cfgLightMultiplier = 1f;
@@ -6308,58 +8548,85 @@ namespace DandadanMatePlugin
                     ApplyColorCorrection();
                     SaveConfig();
                 }
+                GUILayout.EndHorizontal();
                 GUILayout.EndVertical();
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("RIM LIGHT (MTOON)", "#D8B4FE");
-                bool newRim = GUILayout.Toggle(cfgEnableRimLight, " Enable Rim Light");
+                DrawSectionHeader("RIM LIGHT (MTOON)", "#F3E8FF");
+                bool newRim = DrawToggle(cfgEnableRimLight, " Enable Rim Light");
                 if (newRim != cfgEnableRimLight) { cfgEnableRimLight = newRim; ApplyRimLight(); SaveConfig(); }
 
-                if (DrawSlider("Rim Intens", ref cfgRimIntensity, 0f, 3f, 0.8f) |
-                    DrawSlider("Rim Reach", ref cfgRimReach, -0.5f, 1.0f, 0.15f) |
-                    DrawSlider("Rim Sharp", ref cfgRimSharpness, 0.5f, 12f, 4.0f) |
+                if (DrawSlider("Rim Intens", ref cfgRimIntensity, 0f, 3f, 0.404f) |
+                    DrawSlider("Rim Reach", ref cfgRimReach, -0.5f, 1.0f, 0.11f) |
+                    DrawSlider("Rim Sharp", ref cfgRimSharpness, 0.5f, 12f, 9.22f) |
                     DrawSlider("Rim LitMix", ref cfgRimLightMix, 0f, 1f, 0.5f) |
-                    DrawSlider("Rim Red", ref cfgRimR, 0f, 1f, 1f) |
-                    DrawSlider("Rim Green", ref cfgRimG, 0f, 1f, 1f) |
+                    DrawSlider("Rim Red", ref cfgRimR, 0f, 1f, 0.654f) |
+                    DrawSlider("Rim Green", ref cfgRimG, 0f, 1f, 0.874f) |
                     DrawSlider("Rim Blue", ref cfgRimB, 0f, 1f, 1f))
                 {
                     ApplyRimLight();
                     SaveConfig();
                 }
-                if (GUILayout.Button("Reset Rim Light"))
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Reset Defaults"))
                 {
-                    cfgRimIntensity = 0.8f; cfgRimReach = 0.15f; cfgRimSharpness = 4.0f;
-                    cfgRimLightMix = 0.5f; cfgRimR = 1f; cfgRimG = 1f; cfgRimB = 1f;
+                    cfgRimIntensity = 0.404f; cfgRimReach = 0.11f; cfgRimSharpness = 9.22f;
+                    cfgRimLightMix = 0.5f; cfgRimR = 0.654f; cfgRimG = 0.874f; cfgRimB = 1f;
                     sliderTextBufs.Clear();
                     ApplyRimLight();
                     SaveConfig();
                 }
+                if (GUILayout.Button("Reset to Zero"))
+                {
+                    cfgRimIntensity = 0f; cfgRimReach = 0f; cfgRimSharpness = 4.0f;
+                    cfgRimLightMix = 0f; cfgRimR = 1f; cfgRimG = 1f; cfgRimB = 1f;
+                    sliderTextBufs.Clear();
+                    ApplyRimLight();
+                    SaveConfig();
+                }
+                GUILayout.EndHorizontal();
                 GUILayout.EndVertical();
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("BAKED CREASE AO", "#A5B4FC");
-                bool newBakedAO = GUILayout.Toggle(cfgEnableBakedAO, " Enable Baked Crease AO (instant, Ultra AA safe)");
+                DrawSectionHeader("BAKED CREASE AO", "#E0E7FF");
+                bool newBakedAO = DrawToggle(cfgEnableBakedAO, " Enable Baked Crease AO (instant, Ultra AA safe)");
                 if (newBakedAO != cfgEnableBakedAO) { cfgEnableBakedAO = newBakedAO; ApplyBakedAO(true); SaveConfig(); }
                 if (cfgEnableBakedAO)
                 {
-                    if (DrawSlider("AO Strength", ref cfgBakedAOStrength, 0f, 1f, 0.55f))
+                    if (DrawSlider("AO Strength", ref cfgBakedAOStrength, 0f, 1f, 0.106f))
                     {
                         ApplyBakedAO(true);
                         SaveConfig();
                     }
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button("Reset Default"))
+                    {
+                        cfgBakedAOStrength = 0.106f;
+                        sliderTextBufs.Clear();
+                        ApplyBakedAO(true);
+                        SaveConfig();
+                    }
+                    if (GUILayout.Button("Reset to Zero"))
+                    {
+                        cfgBakedAOStrength = 0f;
+                        sliderTextBufs.Clear();
+                        ApplyBakedAO(true);
+                        SaveConfig();
+                    }
+                    GUILayout.EndHorizontal();
                 }
                 GUILayout.EndVertical();
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
                 DrawSectionHeader("ANTI-CHEAT & GAME GUARD", "#FDA4AF");
-                bool newAC = GUILayout.Toggle(cfgAntiCheatGuard, " Anti-Cheat Guard (auto-disable Window Sitting)");
+                bool newAC = DrawToggle(cfgAntiCheatGuard, " Anti-Cheat Guard (auto-disable Window Sitting)");
                 if (newAC != cfgAntiCheatGuard) { cfgAntiCheatGuard = newAC; SaveConfig(); }
-                bool newAH = GUILayout.Toggle(cfgAutoHideDuringGames, " Also Auto-Hide During Games");
+                bool newAH = DrawToggle(cfgAutoHideDuringGames, " Also Auto-Hide During Games");
                 if (newAH != cfgAutoHideDuringGames) { cfgAutoHideDuringGames = newAH; SaveConfig(); }
-                bool newFs = GUILayout.Toggle(cfgAutoHideOnFullscreen, " Auto-Hide on Fullscreen Video/App (same monitor)");
+                bool newFs = DrawToggle(cfgAutoHideOnFullscreen, " Auto-Hide on Fullscreen Video/App (same monitor)");
                 if (newFs != cfgAutoHideOnFullscreen) { cfgAutoHideOnFullscreen = newFs; SaveConfig(); }
                 if (!string.IsNullOrEmpty(activeDetectedGame))
                     GUILayout.Label($"<color=#FDA4AF>  Active game/AC detected: {activeDetectedGame}</color>");
@@ -6369,11 +8636,11 @@ namespace DandadanMatePlugin
             }
             else if (activeTab == 1)
             {
-                audioScroll = GUILayout.BeginScrollView(audioScroll, GUILayout.Height(555));
+                audioScroll = BeginCleanScrollView(audioScroll, 555f);
 
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("MODEL AUDIO", "#60A5FA");
-                bool newMuteModels = GUILayout.Toggle(cfgMuteModels, " Mute Model(s) Voice & Sounds");
+                DrawSectionHeader("MODEL AUDIO", "#7DD3FC");
+                bool newMuteModels = DrawToggle(cfgMuteModels, " Mute Model(s) Voice & Sounds");
                 if (newMuteModels != cfgMuteModels) { cfgMuteModels = newMuteModels; ApplyAudioSettings(); SaveConfig(); }
                 if (DrawSlider("Model Volume", ref cfgModelVolume, 0f, 1.0f, 0.45f))
                 {
@@ -6384,9 +8651,9 @@ namespace DandadanMatePlugin
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader("SPEECH BUBBLE & EXPRESSIONS", "#F472B6");
+                DrawSectionHeader("SPEECH BUBBLE & EXPRESSIONS", "#F9A8D4");
                 GUILayout.BeginHorizontal();
-                bool newBubble = GUILayout.Toggle(cfgShowSpeechBubble, " Show EN Bubble + Expressions");
+                bool newBubble = DrawToggle(cfgShowSpeechBubble, " Show EN Bubble + Expressions");
                 if (newBubble != cfgShowSpeechBubble) { cfgShowSpeechBubble = newBubble; SaveConfig(); }
                 if (GUILayout.Button("Preview", GUILayout.Width(76)))
                 {
@@ -6395,7 +8662,7 @@ namespace DandadanMatePlugin
                 }
                 GUILayout.EndHorizontal();
 
-                if (DrawSlider("Bubble Y-Off", ref cfgBubbleYOffset, -300f, 300f, -40f) |
+                if (DrawSlider("Bubble Y-Off", ref cfgBubbleYOffset, 0f, 300f, 8f) |
                     DrawSlider("Font Size", ref cfgBubbleFontSize, 10f, 36f, 15f) |
                     DrawSlider("Shadow Intens", ref cfgBubbleShadowIntensity, 0f, 1f, 0.75f) |
                     DrawSlider("Shadow Falloff", ref cfgBubbleShadowFalloff, 0f, 6f, 2f))
@@ -6407,14 +8674,14 @@ namespace DandadanMatePlugin
                     }
                     SaveConfig();
                 }
-                bool newBold = GUILayout.Toggle(cfgBubbleBold, " Bold Text (Heavy Line Weight)");
+                bool newBold = DrawToggle(cfgBubbleBold, " Bold Text (Heavy Line Weight)");
                 if (newBold != cfgBubbleBold) { cfgBubbleBold = newBold; SaveConfig(); }
                 GUILayout.EndVertical();
 
                 GUILayout.Space(4);
                 GUILayout.BeginVertical("box");
-                DrawSectionHeader($"STARTUP SOUND (Active: {GetActiveCharacterKey()})", "#34D399");
-                bool newMuteStart = GUILayout.Toggle(cfgMuteStartupSound, " Mute Startup Sound");
+                DrawSectionHeader($"STARTUP SOUND (Active: {GetActiveCharacterKey()})", "#6EE7B7");
+                bool newMuteStart = DrawToggle(cfgMuteStartupSound, " Mute Startup Sound");
                 if (newMuteStart != cfgMuteStartupSound) { cfgMuteStartupSound = newMuteStart; ApplyAudioSettings(); SaveConfig(); }
 
                 if (DrawSlider("Startup Vol", ref cfgStartupVolume, 0f, 1.0f, 0.40f))
@@ -6423,14 +8690,14 @@ namespace DandadanMatePlugin
                     SaveConfig();
                 }
 
-                bool newNoPitch = GUILayout.Toggle(cfgDisableStartupPitchVar, " Disable Startup Tone/Pitch Variation (lock 1.0x)");
+                bool newNoPitch = DrawToggle(cfgDisableStartupPitchVar, " Disable Startup Tone/Pitch Variation (lock 1.0x)");
                 if (newNoPitch != cfgDisableStartupPitchVar) { cfgDisableStartupPitchVar = newNoPitch; ApplyAudioSettings(); SaveConfig(); }
 
-                GUILayout.Space(4);
-                DrawStartupAudioRow("Momo", "#F472B6", ref cfgStartupAudioMomo, "vo_hero_dm00_*.wav");
-                DrawStartupAudioRow("Okarun", "#818CF8", ref cfgStartupAudioOkarun, "vo_hero_do00_*.wav");
-                DrawStartupAudioRow("Turbo", "#F87171", ref cfgStartupAudioTurbo, "vo_hero_do00_*.wav");
-                DrawStartupAudioRow("Granny", "#FBBF24", ref cfgStartupAudioCat, "*.wav");
+                DrawDivider();
+                DrawStartupAudioRow("Momo", "#FBCFE8", ref cfgStartupAudioMomo, "vo_hero_dm00_*.wav");
+                DrawStartupAudioRow("Okarun", "#93C5FD", ref cfgStartupAudioOkarun, "vo_hero_do00_*.wav");
+                DrawStartupAudioRow("Turbo", "#FCA5A5", ref cfgStartupAudioTurbo, "vo_hero_do00_*.wav");
+                DrawStartupAudioRow("Granny", "#FDE68A", ref cfgStartupAudioCat, "*.wav");
 
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Save Paths")) { ApplyAudioSettings(); SaveConfig(); statusMessage = "Saved per-character startup audio"; }
@@ -6445,7 +8712,7 @@ namespace DandadanMatePlugin
                 GUILayout.EndHorizontal();
 
                 GUILayout.Space(4);
-                GUILayout.Label("<color=#94A3B8>Turbo Okarun Quick Presets:</color>");
+                GUILayout.Label("<color=#CBD5E1>Turbo Okarun Quick Presets:</color>");
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Bummer (taunt01)"))
                 {
@@ -6464,39 +8731,37 @@ namespace DandadanMatePlugin
             }
             else if (activeTab == 4)
             {
-                modelsScroll = GUILayout.BeginScrollView(modelsScroll, GUILayout.Height(555));
+                modelsScroll = BeginCleanScrollView(modelsScroll, 555f);
                 GUILayout.BeginVertical("box");
                 DrawSectionHeader("QUICK COSTUME & CHARACTER SWITCH", "#F472B6");
                 GUILayout.Label("<color=#F9A8D4><b>Momo Ayase</b></color>");
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Outfit 1")) SwitchAvatarVrm("Momo_Ayase_00.vrm");
-                if (GUILayout.Button("Outfit 2")) SwitchAvatarVrm("Momo_Ayase_01.vrm");
-                if (GUILayout.Button("Outfit 3")) SwitchAvatarVrm("Momo_Ayase_02.vrm");
-                if (GUILayout.Button("All+Hands")) SwitchAvatarVrm("Momo_Ayase_AllOutfits.vrm");
+                DrawModelSwapCard("Momo Outfit 1", "Momo_Ayase_00.vrm", 132f);
+                DrawModelSwapCard("Momo Outfit 2", "Momo_Ayase_01.vrm", 132f);
+                DrawModelSwapCard("Momo Outfit 3", "Momo_Ayase_02.vrm", 132f);
                 GUILayout.EndHorizontal();
 
-                GUILayout.Space(4);
+                DrawDivider();
                 GUILayout.Label("<color=#A5B4FC><b>Okarun (Normal)</b></color>");
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Outfit 1")) SwitchAvatarVrm("Okarun_Normal_00.vrm");
-                if (GUILayout.Button("Outfit 2")) SwitchAvatarVrm("Okarun_Normal_01.vrm");
-                if (GUILayout.Button("Outfit 3")) SwitchAvatarVrm("Okarun_Normal_02.vrm");
+                DrawModelSwapCard("Okarun Outfit 1", "Okarun_Normal_00.vrm", 132f);
+                DrawModelSwapCard("Okarun Outfit 2", "Okarun_Normal_01.vrm", 132f);
+                DrawModelSwapCard("Okarun Outfit 3", "Okarun_Normal_02.vrm", 132f);
                 GUILayout.EndHorizontal();
 
-                GUILayout.Space(4);
+                DrawDivider();
                 GUILayout.Label("<color=#FCA5A5><b>Okarun (Turbo Granny Transformed)</b></color>");
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Turbo 1")) SwitchAvatarVrm("Okarun_Turbo_00.vrm");
-                if (GUILayout.Button("Turbo 2")) SwitchAvatarVrm("Okarun_Turbo_01.vrm");
-                if (GUILayout.Button("Turbo 3")) SwitchAvatarVrm("Okarun_Turbo_02.vrm");
-                if (GUILayout.Button("All Forms")) SwitchAvatarVrm("Okarun_AllForms.vrm");
+                DrawModelSwapCard("Okarun TG Outfit 1", "Okarun_Turbo_00.vrm", 132f);
+                DrawModelSwapCard("Okarun TG Outfit 2", "Okarun_Turbo_01.vrm", 132f);
+                DrawModelSwapCard("Okarun TG Outfit 3", "Okarun_Turbo_02.vrm", 132f);
                 GUILayout.EndHorizontal();
 
-                GUILayout.Space(4);
-                GUILayout.Label("<color=#FDE68A><b>Turbo Granny & Others</b></color>");
+                DrawDivider();
+                GUILayout.Label("<color=#FDE68A><b>Turbo Granny</b></color>");
                 GUILayout.BeginHorizontal();
                 string catVrm = Path.Combine(cfgCompassRoot, "vrm_output", "TurboGranny_Cat.vrm");
-                if (File.Exists(catVrm) && GUILayout.Button("Turbo Granny Cat")) SwitchAvatarVrm("TurboGranny_Cat.vrm");
+                if (File.Exists(catVrm)) DrawModelSwapCard("Turbo Granny", "TurboGranny_Cat.vrm", 132f);
                 GUILayout.EndHorizontal();
                 GUILayout.EndVertical();
 
@@ -6523,7 +8788,7 @@ namespace DandadanMatePlugin
 
                     foreach (var r in rends)
                     {
-                        bool vis = GUILayout.Toggle(r.enabled, " " + r.gameObject.name);
+                        bool vis = DrawToggle(r.enabled, " " + r.gameObject.name);
                         if (vis != r.enabled) r.enabled = vis;
                     }
                 }
@@ -6548,8 +8813,8 @@ namespace DandadanMatePlugin
                 GUILayout.EndHorizontal();
 
                 GUILayout.BeginHorizontal();
-                manualAnimHold = GUILayout.Toggle(manualAnimHold, " Hold / Loop");
-                if (GUILayout.Button("Cycle (Ctrl+Alt+A)", GUILayout.Width(130))) CycleNextAnimation();
+                manualAnimHold = DrawToggle(manualAnimHold, " Hold / Loop");
+                if (GUILayout.Button($"Cycle{hkCycleAnim.FormatParen()}", GUILayout.Width(135))) CycleNextAnimation();
                 if (GUILayout.Button("Stop / Auto", GUILayout.Width(85))) StopMainCustomAnim();
                 GUILayout.EndHorizontal();
 
@@ -6570,12 +8835,13 @@ namespace DandadanMatePlugin
                     GUILayout.EndHorizontal();
 
                     var pool = compassAnimCharOkarun ? okarunCompassPoses : momoCompassPoses;
-                    string wavPat = compassAnimCharOkarun ? "vo_hero_do00_reaction*.wav" : "vo_hero_dm00_reaction*.wav";
 
-                    animScroll = GUILayout.BeginScrollView(animScroll, GUILayout.Height(195));
+                    animScroll = BeginCleanScrollView(animScroll, 195f);
                     int cols = 2;
                     for (int i = 0; i < pool.Count; i += cols)
                     {
+                        bool oddRow = ((i / cols) % 2) == 1;
+                        Color rowTint = oddRow ? new Color(0.62f, 0.72f, 0.88f, 1f) : new Color(0.11f, 0.14f, 0.21f, 1f);
                         GUILayout.BeginHorizontal();
                         for (int j = 0; j < cols; j++)
                         {
@@ -6585,14 +8851,17 @@ namespace DandadanMatePlugin
                                 bool isCur = mainCompassRunner.Active && mainCompassRunner.ActiveClip == clip;
                                 bool isExcl = activeExcl.Contains(clip.Name);
                                 string btnTxt = (isExcl ? "[X] " : (isCur ? "* " : "")) + clip.Name;
-                                if (GUILayout.Button(btnTxt, GUILayout.Width(190)))
-                                    PlayCompassPose(clip, wavPat, manualAnimHold && cfgAutoAnimMode != 1);
+                                Color prevRowBg = GUI.backgroundColor;
+                                GUI.backgroundColor = isCur ? new Color(0.25f, 0.72f, 0.98f, 1f) : (isExcl ? new Color(0.18f, 0.20f, 0.25f, 0.9f) : rowTint);
+                                if (GUILayout.Button(btnTxt, GUILayout.Width(184)))
+                                    PlayCompassPose(clip, GetVoicePatternForCompassAnim(clip.Name, compassAnimCharOkarun), manualAnimHold && cfgAutoAnimMode != 1);
                                 if (GUILayout.Button(isExcl ? "+" : "X", GUILayout.Width(24)))
                                 {
                                     if (isExcl) activeExcl.Remove(clip.Name);
                                     else activeExcl.Add(clip.Name);
                                     SaveConfig();
                                 }
+                                GUI.backgroundColor = prevRowBg;
                             }
                             else GUILayout.FlexibleSpace();
                         }
@@ -6609,7 +8878,7 @@ namespace DandadanMatePlugin
                     GUILayout.EndHorizontal();
 
                     GUILayout.BeginHorizontal();
-                    bool newVo = GUILayout.Toggle(cfgPlayVoiceWithAnim, " JP Voice + EN Bubble");
+                    bool newVo = DrawToggle(cfgPlayVoiceWithAnim, " JP Voice + EN Bubble");
                     if (newVo != cfgPlayVoiceWithAnim) { cfgPlayVoiceWithAnim = newVo; SaveConfig(); }
                     if (cfgAutoAnimMode == 2 && !string.IsNullOrEmpty(cfgLockedAnimName))
                         GUILayout.Label($"Locked: {cfgLockedAnimName}");
@@ -6626,10 +8895,12 @@ namespace DandadanMatePlugin
                 else
                 {
                     var filtered = GetFilteredMateClips(animFilterTab, true);
-                    animScroll = GUILayout.BeginScrollView(animScroll, GUILayout.Height(215));
+                    animScroll = BeginCleanScrollView(animScroll, 215f);
                     int cols = 2;
                     for (int i = 0; i < filtered.Count; i += cols)
                     {
+                        bool oddRow = ((i / cols) % 2) == 1;
+                        Color rowTint = oddRow ? new Color(0.62f, 0.72f, 0.88f, 1f) : new Color(0.11f, 0.14f, 0.21f, 1f);
                         GUILayout.BeginHorizontal();
                         for (int j = 0; j < cols; j++)
                         {
@@ -6639,7 +8910,9 @@ namespace DandadanMatePlugin
                                 bool isCur = mainGraphActive && string.Equals(manualAnimClipName, clip.name, StringComparison.OrdinalIgnoreCase);
                                 bool isExcl = activeExcl.Contains(clip.name);
                                 string btnTxt = (isExcl ? "[X] " : (isCur ? "* " : "")) + clip.name;
-                                if (GUILayout.Button(btnTxt, GUILayout.Width(190)))
+                                Color prevRowBg = GUI.backgroundColor;
+                                GUI.backgroundColor = isCur ? new Color(0.25f, 0.72f, 0.98f, 1f) : (isExcl ? new Color(0.18f, 0.20f, 0.25f, 0.9f) : rowTint);
+                                if (GUILayout.Button(btnTxt, GUILayout.Width(184)))
                                     PlayClipOnMain(clip, null, manualAnimHold);
                                 if (GUILayout.Button(isExcl ? "+" : "X", GUILayout.Width(24)))
                                 {
@@ -6647,6 +8920,7 @@ namespace DandadanMatePlugin
                                     else activeExcl.Add(clip.name);
                                     SaveConfig();
                                 }
+                                GUI.backgroundColor = prevRowBg;
                             }
                             else GUILayout.FlexibleSpace();
                         }
@@ -6683,11 +8957,12 @@ namespace DandadanMatePlugin
                 }
 
                 GUILayout.Space(6);
-                GUILayout.Label("--- Tandem Momo + Okarun Co-Anims ---");
+                DrawDivider();
+                DrawSectionHeader("TANDEM MOMO + OKARUN CO-ANIMS", "#F3E8FF");
                 GUILayout.BeginHorizontal();
-                bool newTurbo = GUILayout.Toggle(tandemUseTurbo, " Turbo Okarun");
+                bool newTurbo = DrawToggle(tandemUseTurbo, " Turbo Okarun");
                 if (newTurbo != tandemUseTurbo) { tandemUseTurbo = newTurbo; DespawnTandem(); SaveConfig(); }
-                bool newKeep = GUILayout.Toggle(keepTandemVisible, " Keep On Screen");
+                bool newKeep = DrawToggle(keepTandemVisible, " Keep On Screen");
                 if (newKeep != keepTandemVisible) { keepTandemVisible = newKeep; SaveConfig(); }
                 GUILayout.EndHorizontal();
                 if (DrawSlider("Spacing", ref tandemOffsetX, -1.5f, 1.5f, 0.72f)) SaveConfig();
@@ -6700,51 +8975,125 @@ namespace DandadanMatePlugin
             }
             else
             {
-                bool newHk = GUILayout.Toggle(cfgEnableGlobalHotkeys, " Enable Global Hotkeys (uncheck for Tray-only mode)");
+                bool newHk = DrawToggle(cfgEnableGlobalHotkeys, " Enable Global Hotkeys (uncheck for Tray-only mode)");
                 if (newHk != cfgEnableGlobalHotkeys)
                 {
                     cfgEnableGlobalHotkeys = newHk;
                     SaveConfig();
                     statusMessage = cfgEnableGlobalHotkeys ? "Global Hotkeys ON" : "Global Hotkeys OFF (Tray-only)";
                 }
-                GUILayout.Space(8);
-                GUILayout.Label("=== Global Hotkeys ===");
                 GUILayout.Space(6);
-                GUILayout.Label("Ctrl + Alt + M   ->  Toggle this Controls Panel");
-                GUILayout.Label("Ctrl + Alt + V   ->  Hide / Show Avatar");
-                GUILayout.Label("Ctrl + Alt + F   ->  Freeze / Unfreeze Frame");
-                GUILayout.Label("Ctrl + Alt + A   ->  Cycle Next Animation");
-                GUILayout.Label("Ctrl + Alt + N   ->  Move to Next Monitor");
-                GUILayout.Label("Ctrl + Alt + R   ->  Restart MateEngine");
-                GUILayout.Space(12);
-                GUILayout.Label("=== Quick Actions ===");
-                if (GUILayout.Button(avatarHidden ? "Show Avatar (Ctrl+Alt+V)" : "Hide Avatar (Ctrl+Alt+V)")) ToggleHideAvatar();
-                if (GUILayout.Button(avatarFrozen ? "Unfreeze Frame (Ctrl+Alt+F)" : "Freeze Frame (Ctrl+Alt+F)")) ToggleFreezeFrame();
-                if (GUILayout.Button("Cycle Next Animation (Ctrl+Alt+A)")) CycleNextAnimation();
-                if (GUILayout.Button("Move to Next Monitor (Ctrl+Alt+N)")) MoveToNextMonitor();
-                if (GUILayout.Button("Restart MateEngine (Ctrl+Alt+R)")) RestartApp();
-                GUILayout.Space(12);
-                GUILayout.Label("=== MateEngine Built-in Controls ===");
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("GLOBAL HOTKEYS (CLICK TO REBIND)", "#FCD34D");
+                if (capturingHotkey != null)
+                {
+                    GUILayout.Label($"<color=#FDE047><b>Listening for '{capturingHotkey.Label}'...</b> Press Ctrl/Alt/Shift + Key (or F1-F12). Esc = Cancel.</color>");
+                    if (!string.IsNullOrEmpty(captureNotice))
+                        GUILayout.Label($"<color=#FB7185>{captureNotice}</color>");
+                }
+                else
+                {
+                    GUILayout.Label("<color=#CBD5E1>Click any shortcut button to rebind. Saved automatically to INI.</color>");
+                }
+                GUILayout.Space(4);
+
+                foreach (var hk in GetAllHotkeys())
+                {
+                    bool isCap = (capturingHotkey == hk);
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label(hk.Label, GUILayout.Width(175));
+                    Color prevBg = GUI.backgroundColor;
+                    if (isCap) GUI.backgroundColor = new Color(0.95f, 0.72f, 0.15f, 1f);
+                    else if (hk.Vk == 0) GUI.backgroundColor = new Color(0.45f, 0.48f, 0.55f, 1f);
+                    string btnText = isCap ? ">> Press Keys... <<" : hk.Format();
+                    if (GUILayout.Button(btnText, GUILayout.Width(160)))
+                        BeginHotkeyCapture(hk);
+                    GUI.backgroundColor = prevBg;
+
+                    if (GUILayout.Button("Clear", GUILayout.Width(48)))
+                    {
+                        if (capturingHotkey == hk) { capturingHotkey = null; captureNotice = ""; }
+                        hk.Clear();
+                        SaveConfig();
+                        statusMessage = $"Unbound '{hk.Label}'";
+                    }
+                    if (GUILayout.Button("R", GUILayout.Width(24)))
+                    {
+                        if (capturingHotkey == hk) { capturingHotkey = null; captureNotice = ""; }
+                        hk.ResetToDefault();
+                        SaveConfig();
+                        statusMessage = $"Reset '{hk.Label}' -> {hk.Format()}";
+                    }
+                    GUILayout.EndHorizontal();
+                }
+
+                GUILayout.Space(4);
+                if (GUILayout.Button("Reset All Hotkeys to Defaults"))
+                {
+                    capturingHotkey = null;
+                    captureNotice = "";
+                    foreach (var hk in GetAllHotkeys()) hk.ResetToDefault();
+                    SaveConfig();
+                    statusMessage = "All hotkeys reset to defaults";
+                }
+                GUILayout.EndVertical();
+
+                GUILayout.Space(8);
+                GUILayout.BeginVertical("box");
+                DrawSectionHeader("QUICK ACTIONS", "#67E8F9");
+                if (GUILayout.Button(avatarHidden ? $"Show Avatar{hkHide.FormatParen()}" : $"Hide Avatar{hkHide.FormatParen()}")) ToggleHideAvatar();
+                if (GUILayout.Button(avatarFrozen ? $"Unfreeze Frame{hkFreeze.FormatParen()}" : $"Freeze Frame{hkFreeze.FormatParen()}")) ToggleFreezeFrame();
+                if (GUILayout.Button($"Cycle Next Animation{hkCycleAnim.FormatParen()}")) CycleNextAnimation();
+                if (GUILayout.Button($"Move to Next Monitor{hkNextMon.FormatParen()}")) MoveToNextMonitor();
+                if (GUILayout.Button($"Restart MateEngine{hkRestart.FormatParen()}")) RestartApp();
+                GUILayout.EndVertical();
+
+                DrawDivider();
+                DrawSectionHeader("MATEENGINE BUILT-IN CONTROLS", "#E2E8F0");
                 GUILayout.Label("Scroll on character  ->  Scale avatar size");
                 GUILayout.Label("Drag character       ->  Move / sit on window");
                 GUILayout.Label("Right-click tray     ->  All tray & mod toggles");
             }
 
             GUILayout.FlexibleSpace();
-            GUILayout.Label($"<color=#F1F5F9>{statusMessage}</color>");
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"<color=#F1F5F9>{statusMessage}</color>", GUILayout.Width(190));
+            GUILayout.FlexibleSpace();
+            GUILayout.Label($"<color=#CBD5E1>{PluginVersion}</color>", GUILayout.Width(40));
+            if (GUILayout.Button("Config", GUILayout.Width(58))) OpenInNotepad(cfgPath);
+            if (GUILayout.Button("Log", GUILayout.Width(42)))
+                OpenInNotepad(Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".", "DandadanMatePlugin.log"));
+            if (GUILayout.Button("Feedback", GUILayout.Width(72)))
+            {
+                try { Process.Start(new ProcessStartInfo { FileName = "https://github.com/BeyondSmash/mate-engine-ddd/issues", UseShellExecute = true }); }
+                catch { }
+            }
+            GUILayout.EndHorizontal();
+            GUI.backgroundColor = savedWinBg;
+            GUI.contentColor = savedWinContent;
             GUI.DragWindow(new Rect(0, 0, 10000, 38));
+        }
+
+        private void OpenInNotepad(string file)
+        {
+            try
+            {
+                if (!File.Exists(file)) { statusMessage = "File not found: " + Path.GetFileName(file); return; }
+                Process.Start(new ProcessStartInfo { FileName = Path.Combine(Environment.SystemDirectory, "notepad.exe"), Arguments = $"\"{file}\"" });
+            }
+            catch (Exception ex) { DandadanBootstrap.Log($"Open file failed: {ex.Message}"); }
         }
 
         private void DrawStartupAudioRow(string label, string hexColor, ref string path, string wavPattern)
         {
             string shortName = string.IsNullOrEmpty(path) ? "(default)" : Path.GetFileName(path);
             GUILayout.BeginHorizontal();
-            GUILayout.Label($"<color={hexColor}><b>{label}:</b></color> {shortName}", GUILayout.Width(335));
+            GUILayout.Label($"<color={hexColor}><b>{label}:</b></color> {shortName}", GUILayout.Width(310));
             if (GUILayout.Button("<", GUILayout.Width(26)))
                 CycleStartupWav(ref path, wavPattern, -1);
             if (GUILayout.Button(">", GUILayout.Width(26)))
                 CycleStartupWav(ref path, wavPattern, +1);
-            if (GUILayout.Button("Test", GUILayout.Width(50)))
+            if (GUILayout.Button("Test", GUILayout.Width(48)))
             {
                 ApplyAudioSettings();
                 SaveConfig();
@@ -6758,7 +9107,7 @@ namespace DandadanMatePlugin
             bool isRel = displayPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase);
             if (isRel) displayPath = displayPath.Substring(rootPrefix.Length);
 
-            string edited = GUILayout.TextField(displayPath, GUILayout.Width(440));
+            string edited = GUILayout.TextField(displayPath, GUILayout.Width(415));
             if (edited != displayPath)
             {
                 string trimmed = edited.Trim();
@@ -6797,7 +9146,10 @@ namespace DandadanMatePlugin
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, GUILayout.Width(88));
             float clamped = Mathf.Clamp(val, min, max);
+            Color prevSliderBg = GUI.backgroundColor;
+            GUI.backgroundColor = new Color(0.55f, 0.85f, 1.0f, 1.0f);
             float next = GUILayout.HorizontalSlider(clamped, min, max);
+            GUI.backgroundColor = prevSliderBg;
             string buf = sliderTextBufs[label];
             string nextBuf = GUILayout.TextField(buf, GUILayout.Width(58));
             bool reset = GUILayout.Button("R", GUILayout.Width(24));
