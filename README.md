@@ -100,8 +100,9 @@ debug_enabled=false
   ```
   The build copies `DandadanMatePlugin.dll` straight into `<MateDir>\Mods\DandadanMatePlugin.dll`.
 
-### 4. Launch MateEngineX
-Run `MateEngineX.exe` normally. Press **`Ctrl+Alt+M`** (or right-click the MateEngine tray icon -> **Dandadan Controls**) to open the menu.
+### 4. Launch MateEngineX & Pick Your Character
+1. Run `MateEngineX.exe` normally and press **`Ctrl+Alt+M`** (or right-click the MateEngine tray icon -> **Dandadan Controls**) to open the menu.
+2. Go to the **Models** tab and click whichever Dandadan character/outfit you want as your desktop companion.
 
 ### Uninstall / Disable
 - **Temporarily disable:** Set `enabled=false` in `<MateEngine>\doorstop_config.ini` and restart MateEngineX.
