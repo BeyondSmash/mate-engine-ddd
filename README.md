@@ -10,8 +10,6 @@ It cleans up MateEngineX startup and taskbar sitting, adds foot-to-taskbar IK, a
 
 https://github.com/user-attachments/assets/e41cf0e0-7f5e-4324-844d-bcb5c55dba61
 
-*(Full 1440p download: [`docs/media/trailer.mp4`](docs/media/trailer.mp4))*
-
 | Taskbar Sitting (Outfit 1) | Voiced `#COMPASS` Anims & Speech Bubbles |
 | :---: | :---: |
 | ![Taskbar Sitting](docs/media/01_taskbar_sitting.png) | ![COMPASS Anims and Speech Bubbles](docs/media/03_compass_anim_speech.png) |
