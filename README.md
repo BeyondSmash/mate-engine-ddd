@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/dcb2efa2-c786-41fe-94d6-f56ce9447b40
 | :---: | :---: |
 | ![Rebindable Hotkeys](docs/media/07_controls_hotkeys.png) | ![Models Tab Thumbnails](docs/media/08_models_thumbnails.png) |
 
-> **Note on assets:** The git repository contains only the open-source plugin code, English subtitle transcripts, and conversion scripts. The plugin works out of the box with any VRM 0.x avatar in MateEngineX. If you download the plug-and-play `DandadanMateMod_v1.0.0.zip` from **Releases**, all models, animations, and voice assets are pre-arranged in `Mods\DandadanAssets\` and auto-detected with zero config.
+> **Note on assets:** The git repository contains only the open-source plugin code, English subtitle transcripts, and conversion scripts. The plugin works out of the box with any VRM 0.x avatar in MateEngineX. If you download the plug-and-play `DandadanMateMod_v1.0.1.zip` from **Releases**, all models, animations, and voice assets are pre-arranged in `Mods\DandadanAssets\` and auto-detected with zero config.
 
 ---
 
@@ -74,7 +74,7 @@ https://github.com/user-attachments/assets/dcb2efa2-c786-41fe-94d6-f56ce9447b40
 ### 2. Install UnityDoorstop
 1. Download **`doorstop_win_release_*.zip`** from [NeighTools/UnityDoorstop Releases](https://github.com/NeighTools/UnityDoorstop/releases).
 2. Open the **`x64`** folder inside the zip and copy **`winhttp.dll`** into your `MateEngine` folder next to `MateEngineX.exe`.
-3. *(If you're extracting `DandadanMateMod_v1.0.0.zip` in Step 3, it already includes a pre-configured `doorstop_config.ini` — you don't need to copy or edit Doorstop's own `.ini`. If building from source instead, copy `doorstop_config.ini` from `x64` and set `target_assembly=Mods\DandadanMatePlugin.dll`:)*
+3. *(If you're extracting `DandadanMateMod_v1.0.1.zip` in Step 3, it already includes a pre-configured `doorstop_config.ini` — you don't need to copy or edit Doorstop's own `.ini`. If building from source instead, copy `doorstop_config.ini` from `x64` and set `target_assembly=Mods\DandadanMatePlugin.dll`:)*
 
 ```ini
 [General]
@@ -88,8 +88,8 @@ dll_search_path_override=
 debug_enabled=false
 ```
 
-### 3. Add the Plugin (`DandadanMateMod_v1.0.0.zip`)
-- **From Releases (easiest — zero-config plug-and-play):** Download `DandadanMateMod_v1.0.0.zip` from the Releases page and extract it directly into your `MateEngine` folder (next to `MateEngineX.exe`). This places `Mods\DandadanMatePlugin.dll`, `Mods\DandadanAssets\`, and a pre-configured `doorstop_config.ini` in the right spots automatically.
+### 3. Add the Plugin (`DandadanMateMod_v1.0.1.zip`)
+- **From Releases (easiest — zero-config plug-and-play):** Download `DandadanMateMod_v1.0.1.zip` from the Releases page and extract it directly into your `MateEngine` folder (next to `MateEngineX.exe`). This places `Mods\DandadanMatePlugin.dll`, `Mods\DandadanAssets\`, and a pre-configured `doorstop_config.ini` in the right spots automatically.
 - **Or build from source:**
   ```powershell
   git clone https://github.com/BeyondSmash/mate-engine-ddd.git
