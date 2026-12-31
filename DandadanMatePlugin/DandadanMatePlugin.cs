@@ -133,6 +133,18 @@ namespace DandadanMatePlugin
         [DllImport("user32.dll")]
         private static extern bool GetCursorPos(out POINT lpPoint);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MARGINS { public int cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight; }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmIsCompositionEnabled(out bool pfEnabled);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
         private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
         [DllImport("user32.dll")]
@@ -855,9 +867,109 @@ namespace DandadanMatePlugin
             "Marvel-Win64-Shipping", "ELDENRING", "cod", "ModernWarfare",
         };
 
+        private uint _lastDwmPid = 0;
+        private bool _wasDwmEnabled = true;
+        private float _nextDwmCheckTime = 0f;
+        private bool _dwmRecoveryRunning = false;
+
+        private static uint QueryDwmPid()
+        {
+            try
+            {
+                IntPtr h = FindWindow("Dwm", null);
+                if (h != IntPtr.Zero)
+                {
+                    GetWindowThreadProcessId(h, out uint pid);
+                    return pid;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        private void CheckDwmTransparencyHealth()
+        {
+            if (!startupRevealed || _dwmRecoveryRunning) return;
+            float dt = Time.unscaledDeltaTime;
+            float now = Time.unscaledTime;
+            bool stalled = dt > 1.5f;
+            if (!stalled && now < _nextDwmCheckTime) return;
+            _nextDwmCheckTime = now + 4.0f;
+
+            string reason = null;
+            try
+            {
+                bool dwmOn = true;
+                if (DwmIsCompositionEnabled(out bool en) == 0) dwmOn = en;
+                if (dwmOn && !_wasDwmEnabled) reason = "DWM composition re-enabled";
+                _wasDwmEnabled = dwmOn;
+
+                uint pid = QueryDwmPid();
+                if (pid != 0)
+                {
+                    if (_lastDwmPid != 0 && pid != _lastDwmPid)
+                        reason = $"DWM restarted (pid {_lastDwmPid} -> {pid})";
+                    _lastDwmPid = pid;
+                }
+                if (reason == null && stalled && !IsUniWindowTransparent())
+                    reason = $"post-stall transparency loss (dt={dt:F2}s)";
+            }
+            catch { }
+
+            if (reason != null)
+                StartCoroutine(RecoverDwmTransparencyCo(reason));
+        }
+
+        private IEnumerator RecoverDwmTransparencyCo(string reason)
+        {
+            _dwmRecoveryRunning = true;
+            DandadanBootstrap.Log($"DwmTransparencyRecovery: triggered ({reason})");
+            try
+            {
+                ApplyDwmGlassAndCameraClear();
+                var uwc = GetUniWindowController();
+                PropertyInfo prop = uwc != null ? uwc.GetType().GetProperty("isTransparent", BindingFlags.Public | BindingFlags.Instance) : null;
+                if (prop != null && prop.CanWrite)
+                {
+                    try { prop.SetValue(uwc, false, null); } catch { }
+                    yield return null;
+                    try { prop.SetValue(uwc, true, null); } catch { }
+                }
+                ApplyDwmGlassAndCameraClear();
+                yield return new WaitForSecondsRealtime(0.6f);
+                ApplyDwmGlassAndCameraClear();
+                DandadanBootstrap.Log($"DwmTransparencyRecovery: complete (isTransparent={IsUniWindowTransparent()})");
+            }
+            finally
+            {
+                _dwmRecoveryRunning = false;
+            }
+        }
+
+        private void ApplyDwmGlassAndCameraClear()
+        {
+            try
+            {
+                IntPtr hwnd = GetUnityHwnd();
+                if (hwnd != IntPtr.Zero)
+                {
+                    var m = new MARGINS { cxLeftWidth = -1, cxRightWidth = -1, cyTopHeight = -1, cyBottomHeight = -1 };
+                    DwmExtendFrameIntoClientArea(hwnd, ref m);
+                }
+                var cam = Camera.main;
+                if (cam != null)
+                {
+                    cam.clearFlags = CameraClearFlags.SolidColor;
+                    cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
+                }
+            }
+            catch { }
+        }
+
         private void Awake()
         {
             Instance = this;
+            _lastDwmPid = QueryDwmPid();
             Camera.onPreCull += ApplyCatFaceBeforeRender;
             cfgPath = Path.Combine(Application.persistentDataPath, "DandadanMatePlugin.ini");
             LoadConfig();
@@ -6254,6 +6366,8 @@ namespace DandadanMatePlugin
             {
                 foreach (var hk in GetAllHotkeys()) hk.PrevDown = hk.IsPressedNow();
             }
+
+            CheckDwmTransparencyHealth();
 
             if (mainGraphActive)
             {

@@ -163,6 +163,9 @@ All settings and custom hotkeys save automatically to `DandadanMatePlugin.ini`. 
   - Check if `<MateEngine>\Mods\DandadanMatePlugin.log` was created when MateEngineX launched.
   - If there's no log file, double-check that `winhttp.dll` (x64 UnityDoorstop 4) and `doorstop_config.ini` are next to `MateEngineX.exe` and `target_assembly=Mods\DandadanMatePlugin.dll` is set.
   - You can always open the panel from **Right-click MateEngine tray icon -> Dandadan Controls**.
+- **Part or half of my screen turned solid black after a GPU driver crash / timeout (TDR):**
+  - If Windows resets your graphics driver (e.g., an AMD/NVIDIA TDR timeout), MateEngineX's always-on-top transparent overlay can lose its DWM/DirectX alpha transparency and turn into a solid black rectangle covering part of the screen.
+  - The plugin automatically attempts to re-apply DWM transparency after a DWM/driver reset, but if Unity's DirectX swapchain itself was lost, press **`Ctrl+Alt+R`** (Restart MateEngine) or close/restart `MateEngineX.exe` from the system tray or Task Manager — that clears the black rectangle immediately.
 - **Antivirus flags `winhttp.dll`:** Common false positive on UnityDoorstop proxy DLLs. Grab it directly from the official [UnityDoorstop releases](https://github.com/NeighTools/UnityDoorstop/releases).
 - **Resetting a bad hotkey:** Open the panel from the tray icon, go to **Hotkeys**, and hit **Reset All Hotkeys to Defaults**.
 - **Privacy & Anti-Cheat:** Everything runs 100% locally inside `MateEngineX.exe` with no network calls or telemetry. Window-sitting pauses automatically while games are running.
